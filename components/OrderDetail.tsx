@@ -1,0 +1,633 @@
+"use client";
+
+import * as Tabs from "@radix-ui/react-tabs";
+import { ActionButton } from "./ActionDialog";
+import { Badge } from "./Badge";
+import { EmptyState, KpiStrip, MiniTable, SectionHeader } from "./ui";
+import { go } from "@/lib/hash";
+import {
+  WAREHOUSE_LABEL,
+  lotsForMaterials,
+  lotsForProduct,
+  materialStock,
+  pct,
+  relatedMaterials,
+  relatedSuppliers,
+} from "@/lib/relations";
+import {
+  STAGE_LABEL,
+  customerName,
+  debts,
+  defects,
+  designs,
+  dataEntries,
+  lots,
+  machineName,
+  materialSpec,
+  orders,
+  productName,
+  products,
+  purchases,
+  qcRecords,
+  suppliers,
+  warehouseMoves,
+  workOrders,
+  workflowForPo,
+} from "@/lib/seed";
+
+function dueLabel(tone: string) {
+  if (tone === "danger") return "Quá hạn";
+  if (tone === "warning") return "Sắp đến hạn";
+  if (tone === "success") return "Đã giao";
+  return "Còn hạn";
+}
+
+export function OrderDetail({ id }: { id: string }) {
+  const order = orders.find((o) => o.id === id);
+  if (!order) {
+    return (
+      <div className="panel">
+        <EmptyState>
+          Không thấy đơn {id}.{" "}
+          <button type="button" className="btn" onClick={() => go("#/don-hang")}>
+            Về danh sách
+          </button>
+        </EmptyState>
+      </div>
+    );
+  }
+  const steps = workflowForPo(order.id);
+  const lsx = workOrders.filter((w) => w.po === order.id);
+  const done = steps.filter((s) => s.tone === "success").length;
+  const product = products.find((p) => p.id === order.productId);
+  const design = designs.find((d) => d.po === order.id);
+  const entry = dataEntries.find((e) => e.po === order.id);
+  const mats = relatedMaterials(product);
+  const matIds = mats.map((m) => m.id);
+  const sups = relatedSuppliers(product);
+  const supplierRows = sups.length > 0 ? sups : suppliers;
+  const poPurchases = purchases.filter((p) => p.po === order.id || matIds.includes(p.sku));
+  const productLots = lotsForProduct(order.productId);
+  const nvlLots = lotsForMaterials(matIds);
+  const lotSkus = new Set([order.productId, ...matIds]);
+  const moves = warehouseMoves.filter((m) => lotSkus.has(m.sku));
+  const qc = qcRecords.filter((q) => q.po === order.id);
+  const poDefects = defects.filter((d) => d.po === order.id);
+  const poDebts = debts.filter((d) => d.po === order.id);
+  const customerDebts = debts.filter((d) => d.customerId === order.customerId);
+
+  return (
+    <>
+      <div className="panel vantus-card record-card">
+        <div className="record-top">
+          <div className="record-main">
+            <span className="record-eyebrow">Hồ sơ đơn hàng</span>
+            <div className="record-title">
+              <span className="tabular">{order.id}</span>
+              <Badge tone={order.statusTone}>{order.status}</Badge>
+            </div>
+            <p className="record-sub">
+              {customerName(order.customerId)} · {productName(order.productId)}
+            </p>
+          </div>
+          <div className="record-actions">
+            <ActionButton
+              label="Ghi nhận giao hàng"
+              variant="default"
+              title={`Ghi nhận giao hàng · ${order.id}`}
+              fields={[
+                { name: "date", label: "Ngày giao", type: "date" },
+                { name: "qty", label: "Số lượng giao (kg)", placeholder: `${order.qtyKg}` },
+                { name: "lot", label: "Lô TP", type: "select", options: ["TP-1101", "TP-1102", "TP-1103"] },
+                { name: "note", label: "Ghi chú", type: "textarea" },
+              ]}
+            />
+            <ActionButton
+              label="Cập nhật đơn hàng"
+              title={`Cập nhật đơn hàng · ${order.id}`}
+              fields={[
+                { name: "qty", label: "Sản lượng (kg)", defaultValue: String(order.qtyKg) },
+                { name: "due", label: "Hạn giao", defaultValue: order.due },
+                {
+                  name: "status",
+                  label: "Trạng thái",
+                  type: "select",
+                  options: ["Chờ duyệt mẫu", "Đang sản xuất", "Trễ hạn", "Đã giao"],
+                  defaultValue: order.status,
+                },
+                { name: "note", label: "Lý do thay đổi", type: "textarea" },
+              ]}
+              note="Dữ liệu đã qua công đoạn không mở sửa tự do — thay đổi cần ghi nhận lý do."
+            />
+          </div>
+        </div>
+        <dl className="record-meta">
+          <div>
+            <dt>Khách hàng</dt>
+            <dd>
+              <button type="button" className="btn-ghost" onClick={() => go(`#/khach-hang/${order.customerId}`)}>
+                {customerName(order.customerId)}
+              </button>
+            </dd>
+          </div>
+          <div>
+            <dt>Mặt hàng</dt>
+            <dd>
+              <button type="button" className="btn-ghost" onClick={() => go(`#/mat-hang/${order.productId}`)}>
+                {order.productId}
+              </button>
+            </dd>
+          </div>
+          <div>
+            <dt>Sản lượng</dt>
+            <dd className="tabular">{order.qtyKg} kg</dd>
+          </div>
+          <div>
+            <dt>Hạn giao</dt>
+            <dd className="tabular">{order.due}</dd>
+          </div>
+          <div>
+            <dt>Công đoạn</dt>
+            <dd>{order.stage}</dd>
+          </div>
+          <div>
+            <dt>Kinh doanh</dt>
+            <dd>{order.sales}</dd>
+          </div>
+        </dl>
+      </div>
+      <KpiStrip
+        items={[
+          { label: "Sản lượng", value: `${order.qtyKg} kg`, hint: "Theo PO" },
+          { label: "Bước hoàn thành", value: `${done}/${steps.length}`, hint: "Luồng xuyên suốt", pill: `${done} bước`, tone: "success" },
+          { label: "Lệnh SX", value: lsx.length, hint: "Gắn đơn này" },
+          {
+            label: "Cảnh báo hạn",
+            value: dueLabel(order.dueTone),
+            hint: order.due,
+            tone: order.dueTone,
+            pill: order.dueTone === "danger" ? "Trễ" : order.dueTone === "warning" ? "Gần hạn" : "Đúng hạn",
+          },
+        ]}
+      />
+
+      <div className="panel vantus-card detail-tabs-card">
+        <Tabs.Root defaultValue="overview">
+          <Tabs.List className="tabs" aria-label="Thông tin đơn hàng">
+            <Tabs.Trigger className="tab" value="overview">
+              Tổng quan
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="lsx">
+              Lệnh sản xuất ({lsx.length})
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="design">
+              Thiết kế &amp; nhập liệu
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="purchase">
+              NVL &amp; mua hàng ({mats.length + poPurchases.length})
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="stock">
+              Kho &amp; lô ({productLots.length + nvlLots.length})
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="qc">
+              Chất lượng ({qc.length + poDefects.length})
+            </Tabs.Trigger>
+            <Tabs.Trigger className="tab" value="delivery">
+              Giao hàng &amp; công nợ ({poDebts.length})
+            </Tabs.Trigger>
+          </Tabs.List>
+
+          <Tabs.Content value="overview" className="tab-panel detail-body">
+            <div className="detail-grid-2">
+              <div className="detail-sub">
+                <SectionHeader title="Thông tin đơn hàng" action={<Badge tone={order.statusTone}>{order.status}</Badge>} />
+                <dl className="attr-grid">
+                  <div>
+                    <dt>PO</dt>
+                    <dd className="tabular">{order.id}</dd>
+                  </div>
+                  <div>
+                    <dt>Khách hàng</dt>
+                    <dd>{customerName(order.customerId)}</dd>
+                  </div>
+                  <div>
+                    <dt>Mặt hàng</dt>
+                    <dd>{product ? `${product.id} · ${product.name}` : order.productId}</dd>
+                  </div>
+                  <div>
+                    <dt>Nhóm / chất liệu</dt>
+                    <dd>{product ? `${product.group} · ${product.material}` : "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>Sản lượng</dt>
+                    <dd className="tabular">{order.qtyKg} kg</dd>
+                  </div>
+                  <div>
+                    <dt>Hạn giao</dt>
+                    <dd className="tabular">
+                      {order.due}{" "}
+                      <Badge tone={order.dueTone}>{dueLabel(order.dueTone)}</Badge>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Công đoạn hiện tại</dt>
+                    <dd>{order.stage}</dd>
+                  </div>
+                  <div>
+                    <dt>Kinh doanh</dt>
+                    <dd>{order.sales}</dd>
+                  </div>
+                </dl>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Luồng xuyên suốt"
+                  action={
+                    <span className="chip">
+                      {done}/{steps.length} bước · {pct(done, steps.length)}
+                    </span>
+                  }
+                />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <ul className="detail-timeline">
+                    {steps.map((s) => (
+                      <li key={s.name}>
+                        <span className={`dot ${s.tone}`} />
+                        <div>{s.name}</div>
+                        <Badge tone={s.tone}>{s.state}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <p className="note" style={{ margin: "0 0.75rem 0.75rem" }}>
+                  Dữ liệu đã qua công đoạn không mở sửa tự do trên demo — chỉ xem và truy vết.
+                </p>
+              </div>
+            </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="lsx" className="tab-panel detail-body">
+            <div className="detail-sub">
+              <SectionHeader title="Lệnh sản xuất theo PO" action={<span className="chip">{lsx.length} lệnh</span>} />
+              <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                <MiniTable
+                  cols={["LSX", "Công đoạn", "Máy", "Ca", "KH kg", "TT kg", "Trạng thái"]}
+                  rows={lsx.map((w) => [
+                    <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/lenh-san-xuat/${w.id}`)}>
+                      {w.id}
+                    </button>,
+                    STAGE_LABEL[w.stage],
+                    machineName(w.machine),
+                    w.shift,
+                    <span key="plan" className="tabular">
+                      {w.planKg}
+                    </span>,
+                    <span key="actual" className="tabular">
+                      {w.actualKg}
+                    </span>,
+                    <Badge key="status" tone={w.statusTone}>
+                      {w.status}
+                    </Badge>,
+                  ])}
+                  empty="PO chưa có lệnh sản xuất (minh họa)."
+                />
+              </div>
+            </div>
+            <p className="note">
+              Thứ tự xưởng: Thổi → Chia cuộn / Xếp → In (nếu có) → Cắt. Lệnh được tạo từ kế hoạch sản xuất.
+            </p>
+          </Tabs.Content>
+
+          <Tabs.Content value="design" className="tab-panel detail-body">
+            <div className="detail-grid-2">
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Hồ sơ thiết kế"
+                  action={
+                    design ? (
+                      <button type="button" className="btn" onClick={() => go(`#/thiet-ke/${design.id}`)}>
+                        Mở thiết kế
+                      </button>
+                    ) : null
+                  }
+                />
+                {design ? (
+                  <dl className="attr-grid">
+                    <div>
+                      <dt>Mã thiết kế</dt>
+                      <dd className="tabular">{design.id}</dd>
+                    </div>
+                    <div>
+                      <dt>Phiên bản</dt>
+                      <dd>{design.version}</dd>
+                    </div>
+                    <div>
+                      <dt>Mặt hàng</dt>
+                      <dd>{productName(design.productId)}</dd>
+                    </div>
+                    <div>
+                      <dt>Trạng thái</dt>
+                      <dd>
+                        <Badge tone={design.tone}>{design.status}</Badge>
+                      </dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <div className="detail-empty">PO chưa có hồ sơ thiết kế.</div>
+                )}
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Phiếu nhập liệu" />
+                {entry ? (
+                  <dl className="attr-grid">
+                    <div>
+                      <dt>Mã phiếu</dt>
+                      <dd className="tabular">{entry.id}</dd>
+                    </div>
+                    <div>
+                      <dt>Mặt hàng</dt>
+                      <dd>{productName(entry.productId)}</dd>
+                    </div>
+                    <div>
+                      <dt>Trạng thái</dt>
+                      <dd>
+                        <Badge tone={entry.tone}>{entry.status}</Badge>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Thiết kế &amp; duyệt</dt>
+                      <dd>Xem tab thiết kế / checklist duyệt mẫu</dd>
+                    </div>
+                  </dl>
+                ) : (
+                  <div className="detail-empty">PO chưa có phiếu nhập liệu.</div>
+                )}
+              </div>
+            </div>
+            <p className="note">Quy tắc: nhập liệu &amp; thiết kế phải xong trước khi lên lệnh sản xuất (theo luồng xuyên suốt).</p>
+          </Tabs.Content>
+
+          <Tabs.Content value="purchase" className="tab-panel detail-body">
+            <div className="detail-stack">
+              <div className="detail-sub">
+                <SectionHeader title="Nguyên vật liệu sử dụng" action={<span className="chip">{product?.material ?? "—"}</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã NVL", "Tên", "Nhóm", "ĐVT", "Tồn kho NVL", "Định mức", "Hao hụt", "Giá"]}
+                    rows={mats.map((m) => {
+                      const spec = materialSpec(m.id);
+                      return [
+                        <span key="id" className="tabular">
+                          {m.id}
+                        </span>,
+                        m.name,
+                        m.group,
+                        m.unit,
+                        <span key="stock" className="tabular">
+                          {materialStock(m.id)} {m.unit}
+                        </span>,
+                        <span key="norm" className="tabular">
+                          {spec.norm}
+                        </span>,
+                        <span key="waste" className="tabular">
+                          {spec.waste}
+                        </span>,
+                        <span key="price" className="tabular">
+                          {spec.price}
+                        </span>,
+                      ];
+                    })}
+                    empty="Chưa map NVL cho mặt hàng này."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Đề nghị / đơn mua hàng" action={<span className="chip">{poPurchases.length} chứng từ</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã", "Loại", "PO", "NVL", "SL", "Trạng thái"]}
+                    rows={poPurchases.map((p) => [
+                      <span key="id" className="tabular">
+                        {p.id}
+                      </span>,
+                      p.type,
+                      <span key="po" className="tabular">
+                        {p.po}
+                      </span>,
+                      <span key="sku" className="tabular">
+                        {p.sku}
+                      </span>,
+                      p.qty,
+                      <Badge key="tone" tone={p.tone}>
+                        {p.status}
+                      </Badge>,
+                    ])}
+                    empty="PO chưa có đề nghị mua hàng liên quan (minh họa)."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Nhà cung cấp liên quan" action={<span className="chip">{sups.length > 0 ? "Theo chất liệu" : "Chưa map"}</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã NCC", "Nhà cung cấp", "Hàng cung cấp", "Trạng thái"]}
+                    rows={supplierRows.map((s) => [
+                      <span key="id" className="tabular">
+                        {s.id}
+                      </span>,
+                      s.name,
+                      s.item,
+                      <Badge key="st" tone={s.status === "Đang giao dịch" ? "success" : "neutral"}>
+                        {s.status}
+                      </Badge>,
+                    ])}
+                  />
+                </div>
+              </div>
+              <p className="note">Định mức NVL, giá mua và tỷ lệ hao hụt theo quy chuẩn từng NVL của mặt hàng.</p>
+            </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="stock" className="tab-panel detail-body">
+            <div className="detail-stack">
+              <div className="detail-sub">
+                <SectionHeader title="Lô thành phẩm / bán thành phẩm" action={<span className="chip">{productLots.length} lô</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã lô", "Mã hàng", "Kho", "SL", "ĐVT", "Trạng thái"]}
+                    rows={(productLots.length > 0 ? productLots : lots.filter((l) => l.sku === order.productId)).map((l) => [
+                      <span key="id" className="tabular">
+                        {l.id}
+                      </span>,
+                      <span key="sku" className="tabular">
+                        {l.sku}
+                      </span>,
+                      WAREHOUSE_LABEL[l.warehouse],
+                      <span key="qty" className="tabular">
+                        {l.qty}
+                      </span>,
+                      l.unit,
+                      <Badge key="tone" tone={l.statusTone}>
+                        {l.status}
+                      </Badge>,
+                    ])}
+                    empty="Chưa có lô TP / BTP cho mặt hàng này (minh họa)."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Lô nguyên liệu liên quan" action={<span className="chip">{nvlLots.length} lô</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã lô", "Mã NVL", "Kho", "SL", "ĐVT", "Trạng thái"]}
+                    rows={nvlLots.map((l) => [
+                      <span key="id" className="tabular">
+                        {l.id}
+                      </span>,
+                      <span key="sku" className="tabular">
+                        {l.sku}
+                      </span>,
+                      WAREHOUSE_LABEL[l.warehouse],
+                      <span key="qty" className="tabular">
+                        {l.qty}
+                      </span>,
+                      l.unit,
+                      <Badge key="tone" tone={l.statusTone}>
+                        {l.status}
+                      </Badge>,
+                    ])}
+                    empty="Chưa có lô NVL trong seed cho nhóm nguyên liệu này."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Phiếu nhập / xuất / chuyển kho" action={<span className="chip">{moves.length} phiếu</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã phiếu", "Loại", "Mã hàng", "Lô", "SL", "Trạng thái"]}
+                    rows={moves.slice(0, 12).map((m) => [
+                      <span key="id" className="tabular">
+                        {m.id}
+                      </span>,
+                      m.type,
+                      <span key="sku" className="tabular">
+                        {m.sku}
+                      </span>,
+                      <span key="lot" className="tabular">
+                        {m.lot}
+                      </span>,
+                      m.qty,
+                      m.status,
+                    ])}
+                    empty="Chưa có phiếu kho gắn mặt hàng / NVL này."
+                  />
+                </div>
+              </div>
+              <p className="note">Cân bằng kho: Xuất SX = Đạt + Phế phẩm + Trả về + Hao hụt.</p>
+            </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="qc" className="tab-panel detail-body">
+            <div className="detail-stack">
+              <div className="detail-sub">
+                <SectionHeader title="Phiếu kiểm QC theo PO" action={<span className="chip">{qc.length} phiếu</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Phiếu QC", "Lô", "Công đoạn", "Kết quả", "Người kiểm"]}
+                    rows={qc.map((q) => [
+                      <span key="id" className="tabular">
+                        {q.id}
+                      </span>,
+                      <span key="lot" className="tabular">
+                        {q.lot}
+                      </span>,
+                      q.stage,
+                      <Badge key="tone" tone={q.resultTone}>
+                        {q.result}
+                      </Badge>,
+                      q.inspector,
+                    ])}
+                    empty="Chưa có phiếu QC cho PO này (minh họa)."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Lỗi ghi nhận" action={<span className="chip">{poDefects.length} lỗi</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã lỗi", "Công đoạn", "Mô tả", "SL", "Trạng thái"]}
+                    rows={poDefects.map((d) => [
+                      <span key="id" className="tabular">
+                        {d.id}
+                      </span>,
+                      d.stage,
+                      d.desc,
+                      d.qty,
+                      <Badge key="tone" tone={d.tone}>
+                        {d.status}
+                      </Badge>,
+                    ])}
+                    empty="Chưa ghi nhận lỗi cho PO này."
+                  />
+                </div>
+              </div>
+              <p className="note">Điểm kiểm QC online / offline linh hoạt theo mặt hàng — không mặc định 100%.</p>
+            </div>
+          </Tabs.Content>
+
+          <Tabs.Content value="delivery" className="tab-panel detail-body">
+            <div className="detail-stack">
+              <div className="detail-sub">
+                <SectionHeader title="Công nợ theo PO" action={<span className="chip">{poDebts.length} dòng</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã CN", "PO", "Số tiền", "Trạng thái", "Phản hồi KH"]}
+                    rows={poDebts.map((d) => [
+                      <span key="id" className="tabular">
+                        {d.id}
+                      </span>,
+                      <span key="po" className="tabular">
+                        {d.po}
+                      </span>,
+                      d.amount,
+                      <Badge key="tone" tone={d.tone}>
+                        {d.status}
+                      </Badge>,
+                      d.feedback,
+                    ])}
+                    empty="Chưa phát sinh công nợ / hóa đơn cho PO này."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title={`Công nợ khách ${customerName(order.customerId)}`} action={<span className="chip">{customerDebts.length} dòng</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã CN", "PO", "Số tiền", "Trạng thái", "Phản hồi KH"]}
+                    rows={customerDebts.slice(0, 10).map((d) => [
+                      <span key="id" className="tabular">
+                        {d.id}
+                      </span>,
+                      <span key="po" className="tabular">
+                        {d.po}
+                      </span>,
+                      d.amount,
+                      <Badge key="tone" tone={d.tone}>
+                        {d.status}
+                      </Badge>,
+                      d.feedback,
+                    ])}
+                    empty="Khách chưa có dòng công nợ trong seed."
+                  />
+                </div>
+              </div>
+              <p className="note">
+                Ghi nhận giao hàng cần chọn lô TP, ngày giao, số lượng và tự trừ tồn kho — demo chỉ minh họa thao tác.
+              </p>
+            </div>
+          </Tabs.Content>
+        </Tabs.Root>
+      </div>
+    </>
+  );
+}

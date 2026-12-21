@@ -1,0 +1,37 @@
+:root {
+  --erp-primary: #cf362f;
+  --erp-primary-hover: #ab2923;
+  --erp-navy: #1f2a37;
+  --erp-text: #243140;
+  --erp-muted: #8b97a8;
+  --erp-bg: #f1ecea;
+  --erp-surface: #ffffff;
+  --erp-success: #22c55e;
+  --erp-warning: #f59e0b;
+  --erp-danger: #dc2626;
+  --erp-neutral: #94a3b8;
+  --erp-border: #f0e3e1;
+  --erp-row-hover: #fdf4f3;
+  --erp-sidebar: #ffffff;
+  --erp-header: #ffffff;
+  --erp-success-bg: #e9f9ef;
+  --erp-warning-bg: #fff6e5;
+  --erp-danger-bg: #fdecec;
+  --erp-neutral-bg: #f4f1f0;
+  --erp-primary-bg: #fdecea;
+  --erp-radius: 1rem;
+  --erp-radius-btn: 0.75rem;
+  --erp-sidebar-w: 16.25rem;
+  --erp-sidebar-collapsed: 4.75rem;
+  --erp-header-h: 4.5rem;
+  --erp-touch: 2.75rem;
+  --erp-font: "Noto Sans", "Segoe UI", sans-serif;
+  --erp-shadow: 0 10px 30px rgba(42, 26, 24, 0.07);
+  --erp-frame: 1.15rem;
+  --dolphin-violet: #6d28d9;
+  --dolphin-violet-deep: #4c1d95;
+  --dolphin-violet-bright: #8b5cf6;
+  --dolphin-violet-soft: #f4efff;
+  --dolphin-violet-border: #d9c8ff;
+  --dolphin-violet-text: #3b1670;
+}
