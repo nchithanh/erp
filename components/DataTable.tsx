@@ -31,6 +31,8 @@ export type Column<T> = {
   key: string;
   label: string;
   render?: (row: T) => React.ReactNode;
+  /** Plain value for CSV export when the display cell differs from raw data (relation labels, codes…). */
+  exportValue?: (row: T) => string | number | null | undefined;
   align?: "left" | "center" | "right";
   defaultHidden?: boolean;
 };
@@ -50,7 +52,9 @@ const features = tableFeatures({
 });
 
 function csvEscape(value: string) {
-  return `"${value.replaceAll('"', '""')}"`;
+  // Chặn CSV formula injection khi mở bằng Excel.
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replaceAll('"', '""')}"`;
 }
 
 export function DataTable<T extends Record<string, unknown>>({
@@ -126,7 +130,15 @@ export function DataTable<T extends Record<string, unknown>>({
     hydratedRef.current = false;
     try {
       const raw = sessionStorage.getItem(persistKey);
-      const saved = raw ? (JSON.parse(raw) as { visibility?: ColumnVisibilityState; pageSize?: number; filters?: ColumnFiltersState }) : null;
+      const saved = raw
+        ? (JSON.parse(raw) as {
+            visibility?: ColumnVisibilityState;
+            pageSize?: number;
+            filters?: ColumnFiltersState;
+            q?: string;
+            sorting?: SortingState;
+          })
+        : null;
       if (saved) {
         if (saved.visibility && typeof saved.visibility === "object") {
           const valid = Object.fromEntries(
@@ -139,6 +151,14 @@ export function DataTable<T extends Record<string, unknown>>({
         }
         if (Array.isArray(saved.filters)) {
           setColumnFilters(saved.filters.filter((f) => keyListRef.current.has(String(f.id))));
+        }
+        if (typeof saved.q === "string") setQ(saved.q);
+        if (Array.isArray(saved.sorting)) {
+          setSorting(
+            saved.sorting.filter(
+              (s) => s && typeof s.id === "string" && keyListRef.current.has(s.id) && typeof s.desc === "boolean",
+            ),
+          );
         }
       }
     } catch {
@@ -153,12 +173,18 @@ export function DataTable<T extends Record<string, unknown>>({
     try {
       sessionStorage.setItem(
         persistKey,
-        JSON.stringify({ visibility: columnVisibility, pageSize: pagination.pageSize, filters: columnFilters }),
+        JSON.stringify({
+          visibility: columnVisibility,
+          pageSize: pagination.pageSize,
+          filters: columnFilters,
+          q,
+          sorting,
+        }),
       );
     } catch {
       /* bỏ qua */
     }
-  }, [hydrated, persistKey, columnVisibility, pagination.pageSize, columnFilters]);
+  }, [hydrated, persistKey, columnVisibility, pagination.pageSize, columnFilters, q, sorting]);
 
   const columnMap = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
 
@@ -262,7 +288,16 @@ export function DataTable<T extends Record<string, unknown>>({
       .map((c) => csvEscape(columns.find((x) => x.key === c.id)?.label ?? c.id))
       .join(",");
     const body = exportRows
-      .map((r) => exportCols.map((c) => csvEscape(String(r.original[c.id] ?? ""))).join(","))
+      .map((r) => {
+        const row = r.original;
+        return exportCols
+          .map((c) => {
+            const def = columns.find((x) => x.key === c.id);
+            const value = def?.exportValue ? def.exportValue(row) : row[c.id];
+            return csvEscape(String(value ?? ""));
+          })
+          .join(",");
+      })
       .join("\n");
     const blob = new Blob(["\uFEFF" + header + "\n" + body], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -277,6 +312,8 @@ export function DataTable<T extends Record<string, unknown>>({
     setQ("");
     setColumnFilters([]);
   }
+
+  const activeFilterCount = (q ? 1 : 0) + columnFilters.length;
 
   const windowStart = Math.max(1, Math.min(safePage - 2, pageCount - 4));
   const windowEnd = Math.min(pageCount, windowStart + 4);
@@ -317,6 +354,11 @@ export function DataTable<T extends Record<string, unknown>>({
             />
           );
         })}
+        {activeFilterCount > 0 ? (
+          <span className="filter-active" role="status">
+            <span className="filter-active-count">{activeFilterCount}</span> đang lọc
+          </span>
+        ) : null}
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
             <button type="button" className="btn">
@@ -346,13 +388,18 @@ export function DataTable<T extends Record<string, unknown>>({
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
-        <button type="button" className="btn" onClick={exportCsv}>
+        {activeFilterCount > 0 ? (
+          <button type="button" className="btn btn-ghost" onClick={clearFilters}>
+            Xóa tìm kiếm &amp; lọc
+          </button>
+        ) : null}
+        <button type="button" className="btn" onClick={exportCsv} title="Xuất CSV UTF-8 theo dòng đang lọc — mở trực tiếp bằng Excel">
           <Download size={15} />
-          Xuất Excel
+          Xuất CSV (Excel)
         </button>
-        <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+        <button type="button" className="btn" onClick={() => setImportOpen(true)} title="Demo chưa nhận file Excel — bấm để xem giới hạn">
           <Upload size={15} />
-          Nhập Excel
+          Nhập Excel (demo)
         </button>
       </div>
       <div className="table-wrap">
@@ -468,8 +515,8 @@ export function DataTable<T extends Record<string, unknown>>({
       </div>
       {importOpen ? (
         <ConfirmDialog
-          title="Nhập Excel"
-          body="Demo chưa nhận file mẫu từ nhà máy. Thao tác này không ghi đè dữ liệu minh họa hiện có."
+          title="Nhập Excel (demo)"
+          body="Demo chưa nhận file mẫu từ nhà máy và chưa có API import — thao tác này không ghi đè dữ liệu minh họa hiện có. Xuất CSV (Excel) đang hoạt động trên đúng dữ liệu sau khi lọc."
           confirmLabel="Đã hiểu"
           onCancel={() => setImportOpen(false)}
           onConfirm={() => setImportOpen(false)}

@@ -13,6 +13,9 @@ import type {
   WorkOrder,
 } from "./types";
 
+// Ngày demo cố định dùng cho mặc định biểu mẫu & kiểm tra hạn (không phải ngày hệ thống thật).
+export const DEMO_TODAY = "2026-12-21";
+
 export const STAGE_LABEL: Record<StageId, string> = {
   thoi: "Thổi",
   "chia-cuon": "Chia cuộn / Xếp",

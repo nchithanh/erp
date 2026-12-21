@@ -1,9 +1,10 @@
 "use client";
 
 import * as Tabs from "@radix-ui/react-tabs";
-import { useState } from "react";
-import { ActionButton } from "./ActionDialog";
+import { useState, type ReactNode } from "react";
+import { ActionButton, formatViNumber, parseViNumber } from "./ActionDialog";
 import { Badge } from "./Badge";
+import { HandoffCard } from "./Handoff";
 import { EmptyState, KpiStrip, MiniTable, SectionHeader } from "./ui";
 import { go } from "@/lib/hash";
 import {
@@ -16,6 +17,7 @@ import {
   relatedSuppliers,
 } from "@/lib/relations";
 import {
+  DEMO_TODAY,
   STAGE_LABEL,
   customerName,
   debts,
@@ -82,6 +84,14 @@ export function OrderDetail({ id }: { id: string }) {
   const poDefects = defects.filter((d) => d.po === order.id);
   const poDebts = debts.filter((d) => d.po === order.id);
   const customerDebts = debts.filter((d) => d.customerId === order.customerId);
+  const tpLots = productLots.filter((l) => l.warehouse === "tp");
+  const baseStatuses = ["Chờ duyệt mẫu", "Đang sản xuất", "Trễ hạn"];
+  const statusOptions =
+    order.status === "Đã giao"
+      ? [...baseStatuses, "Đã giao"]
+      : baseStatuses.includes(order.status)
+        ? baseStatuses
+        : [order.status, ...baseStatuses];
 
   return (
     <>
@@ -103,31 +113,212 @@ export function OrderDetail({ id }: { id: string }) {
               variant="default"
               title={`Ghi nhận giao hàng · ${order.id}`}
               fields={[
-                { name: "date", label: "Ngày giao", type: "date", section: "Thông tin giao hàng" },
-                { name: "qty", label: "Số lượng giao", unit: "kg", section: "Thông tin giao hàng", placeholder: `${order.qtyKg}`, hint: `Sản lượng PO: ${order.qtyKg} kg.` },
-                { name: "lot", label: "Lô TP", type: "select", section: "Thông tin giao hàng", options: ["TP-1101", "TP-1102", "TP-1103"] },
-                { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
+                {
+                  name: "date",
+                  label: "Ngày giao",
+                  type: "date",
+                  section: "Thông tin giao hàng",
+                  defaultValue: DEMO_TODAY,
+                },
+                {
+                  name: "lot",
+                  label: "Lô TP",
+                  type: "select",
+                  section: "Thông tin giao hàng",
+                  defaultValue: "",
+                  placeholder: tpLots.length > 0 ? "Chọn lô thành phẩm đã QC đạt…" : "Chưa có lô thành phẩm cho mặt hàng này",
+                  options: tpLots.map((l) => ({
+                    value: l.id,
+                    label: `${l.id} · ${formatViNumber(l.qty)} ${l.unit} · ${l.status}`,
+                  })),
+                  hint: "Chỉ lô thành phẩm Đã QC đạt mới đủ điều kiện ghi nhận giao hàng.",
+                },
+                {
+                  name: "qty",
+                  label: "Số lượng giao",
+                  unit: "kg",
+                  section: "Thông tin giao hàng",
+                  defaultValue: String(order.qtyKg),
+                  hint: `Sản lượng PO: ${formatViNumber(order.qtyKg)} kg. Có thể giao một phần không vượt sản lượng PO.`,
+                },
+                {
+                  name: "receiver",
+                  label: "Người nhận / xe",
+                  section: "Xác nhận & ghi chú",
+                  required: true,
+                  placeholder: "VD: Anh Tuấn — xe 51C-123.45",
+                },
+                { name: "note", label: "Ghi chú", type: "textarea", section: "Xác nhận & ghi chú" },
               ]}
-              nextStep="Lô TP và trạng thái giao hàng cập nhật theo phiếu; công nợ PO đối chiếu khi xuất hóa đơn."
+              validate={(v) => {
+                const errs: Record<string, string> = {};
+                const lot = tpLots.find((l) => l.id === v.lot);
+                const qty = parseViNumber(v.qty);
+                if (order.status === "Đã giao") {
+                  errs.lot = "Đơn đã ở trạng thái Đã giao — không ghi nhận thêm phiếu giao hàng.";
+                  return errs;
+                }
+                if (!v.date) errs.date = "Chọn ngày giao thực tế.";
+                if (!v.lot) {
+                  errs.lot =
+                    tpLots.length === 0
+                      ? "Chưa có lô thành phẩm nào cho mặt hàng này — cần QC đạt và nhập kho TP trước."
+                      : "Chọn lô thành phẩm đã QC đạt để giao.";
+                } else if (!lot) {
+                  errs.lot = "Lô thành phẩm không hợp lệ với mặt hàng của PO.";
+                } else if (lot.status !== "Đã QC đạt") {
+                  errs.lot = `Lô ${lot.id} đang "${lot.status}" — chưa đạt QC nên không thể ghi nhận giao hàng.`;
+                }
+                if (!v.qty.trim()) errs.qty = "Nhập số lượng giao (kg).";
+                else if (qty === null || qty <= 0) errs.qty = "Số lượng giao phải là số lớn hơn 0 kg.";
+                else if (qty > order.qtyKg) errs.qty = `Không vượt sản lượng PO (${formatViNumber(order.qtyKg)} kg).`;
+                else if (lot && qty > lot.qty) errs.qty = `Vượt tồn lô ${lot.id} (${formatViNumber(lot.qty)} ${lot.unit}).`;
+                if (!v.receiver.trim()) errs.receiver = "Ghi người nhận / xe để đối chiếu công nợ và chứng từ.";
+                return errs;
+              }}
+              summary={(v) => {
+                const lot = tpLots.find((l) => l.id === v.lot);
+                const qty = parseViNumber(v.qty);
+                if (order.status === "Đã giao") {
+                  return (
+                    <div className="summary-row summary-warn">
+                      <span>Trạng thái đơn</span>
+                      <span>Đơn đã giao — không thể ghi nhận giao hàng lần nữa.</span>
+                    </div>
+                  );
+                }
+                return (
+                  <>
+                    <div className="summary-row">
+                      <span>Lô TP & điều kiện QC</span>
+                      {lot ? (
+                        <span className={lot.status === "Đã QC đạt" ? undefined : "summary-error"}>
+                          {lot.id} · {lot.status}
+                          {lot.status !== "Đã QC đạt" ? " — chưa đủ điều kiện giao" : ""}
+                        </span>
+                      ) : (
+                        <span className={tpLots.every((l) => l.status !== "Đã QC đạt") ? "summary-error" : undefined}>
+                          {tpLots.length === 0
+                            ? "Chưa có lô TP nào của mặt hàng"
+                            : tpLots.every((l) => l.status !== "Đã QC đạt")
+                              ? `Chưa có lô TP đạt QC (hiện có: ${tpLots.map((l) => `${l.id} — ${l.status}`).join("; ")})`
+                              : "Chưa chọn lô thành phẩm"}
+                        </span>
+                      )}
+                    </div>
+                    {qty !== null && qty > 0 && !lot ? (
+                      <div className="summary-row">
+                        <span>Số lượng giao</span>
+                        <span>
+                          {formatViNumber(qty)} / {formatViNumber(order.qtyKg)} kg PO (
+                          {order.qtyKg > 0 ? Math.round((qty / order.qtyKg) * 100) : 0}%)
+                        </span>
+                      </div>
+                    ) : null}
+                    {poDefects.some((d) => d.status === "Chờ xử lý") ? (
+                      <div className="summary-row summary-warn">
+                        <span>Lưu ý chất lượng</span>
+                        <span>PO còn lỗi hàng chờ xử lý — xác nhận lại QC trước khi giao.</span>
+                      </div>
+                    ) : null}
+                  </>
+                );
+              }}
+              nextStep="Bước Giao hàng hoàn tất; đối chiếu công nợ PO tại Công nợ (#/cong-no)."
             />
             <ActionButton
               label="Cập nhật đơn hàng"
               title={`Cập nhật đơn hàng · ${order.id}`}
               fields={[
                 { name: "qty", label: "Sản lượng", unit: "kg", section: "Thông tin điều chỉnh", defaultValue: String(order.qtyKg) },
-                { name: "due", label: "Hạn giao", type: "date", section: "Thông tin điều chỉnh", defaultValue: order.due },
+                { name: "due", label: "Hạn giao", type: "date", section: "Thông tin điều chỉnh", defaultValue: order.due, hint: `Ngày demo cố định: ${fmtDate(DEMO_TODAY)}.` },
                 {
                   name: "status",
                   label: "Trạng thái",
                   type: "select",
                   section: "Thông tin điều chỉnh",
-                  options: ["Chờ duyệt mẫu", "Đang sản xuất", "Trễ hạn", "Đã giao"],
+                  options: statusOptions,
                   defaultValue: order.status,
+                  hint:
+                    order.status === "Đã giao"
+                      ? "Đơn đã giao — chỉ điều chỉnh thông tin khác nếu có."
+                      : "Chuyển sang Đã giao được ghi nhận qua nút Ghi nhận giao hàng.",
                 },
-                { name: "note", label: "Lý do thay đổi", type: "textarea", section: "Lý do thay đổi" },
+                {
+                  name: "note",
+                  label: "Lý do thay đổi",
+                  type: "textarea",
+                  section: "Lý do thay đổi",
+                  required: true,
+                  placeholder: "Bắt buộc khi thay đổi — VD: khách xin dời hạn giao 2 ngày…",
+                  hint: "Bắt buộc khi thay đổi sản lượng, hạn giao hoặc trạng thái.",
+                },
               ]}
+              validate={(v) => {
+                const errs: Record<string, string> = {};
+                const qty = parseViNumber(v.qty);
+                const changed = qty !== order.qtyKg || v.due !== order.due || v.status !== order.status;
+                if (!v.qty.trim()) errs.qty = "Nhập sản lượng đơn hàng (kg).";
+                else if (qty === null || qty <= 0) errs.qty = "Sản lượng phải là số lớn hơn 0 kg.";
+                if (!v.due) errs.due = "Chọn hạn giao.";
+                else if (v.due !== order.due && v.due < DEMO_TODAY) {
+                  errs.due = `Hạn giao mới không được trước ngày demo ${fmtDate(DEMO_TODAY)}.`;
+                }
+                if (v.status === "Đã giao" && order.status !== "Đã giao") {
+                  errs.status = "Không đặt Đã giao thủ công — dùng nút Ghi nhận giao hàng để xác nhận lô TP đạt QC.";
+                }
+                if (!changed) errs.qty = "Chưa có thay đổi nào so với đơn hiện tại.";
+                if (changed && !v.note.trim()) errs.note = "Ghi lý do khi thay đổi sản lượng / hạn giao / trạng thái.";
+                return errs;
+              }}
+              summary={(v) => {
+                const qty = parseViNumber(v.qty);
+                const rows: ReactNode[] = [];
+                if (qty !== null && qty !== order.qtyKg) {
+                  rows.push(
+                    <div key="qty" className={`summary-row${qty > order.qtyKg ? " summary-warn" : ""}`}>
+                      <span>Sản lượng</span>
+                      <span>
+                        {formatViNumber(order.qtyKg)} → <strong>{formatViNumber(qty)} kg</strong>
+                        {qty > order.qtyKg ? " (tăng — cập nhật kế hoạch SX liên quan)" : ""}
+                      </span>
+                    </div>,
+                  );
+                }
+                if (v.due !== order.due) {
+                  const invalidDue = Boolean(v.due && v.due < DEMO_TODAY);
+                  rows.push(
+                    <div key="due" className={`summary-row${invalidDue ? " summary-error" : ""}`}>
+                      <span>Hạn giao</span>
+                      <span>
+                        {fmtDate(order.due)} → <strong>{v.due ? fmtDate(v.due) : "—"}</strong>
+                        {invalidDue ? " — trước ngày demo, không hợp lệ" : ""}
+                      </span>
+                    </div>,
+                  );
+                }
+                if (v.status !== order.status) {
+                  rows.push(
+                    <div key="status" className="summary-row">
+                      <span>Trạng thái</span>
+                      <span>
+                        {order.status} → <strong>{v.status}</strong>
+                      </span>
+                    </div>,
+                  );
+                }
+                if (rows.length === 0) {
+                  return (
+                    <div className="summary-row">
+                      <span>Thay đổi</span>
+                      <span>Chưa có thay đổi so với đơn hiện tại.</span>
+                    </div>
+                  );
+                }
+                return <>{rows}</>;
+              }}
               note="Dữ liệu đã qua công đoạn không mở sửa tự do — thay đổi cần ghi nhận lý do."
-              nextStep="Thay đổi hạn giao/trạng thái cập nhật cảnh báo đơn và kế hoạch sản xuất liên quan."
+              nextStep="Thay đổi hạn giao/trạng thái cập nhật cảnh báo đơn và kế hoạch sản xuất liên quan; Đã giao chỉ ghi qua phiếu giao hàng."
             />
           </div>
         </div>
@@ -166,6 +357,7 @@ export function OrderDetail({ id }: { id: string }) {
           </div>
         </dl>
       </div>
+      <HandoffCard po={order.id} />
       <KpiStrip
         items={[
           { label: "Sản lượng", value: `${order.qtyKg} kg`, hint: "Theo PO · bấm xem tổng quan", onClick: () => setTab("overview") },

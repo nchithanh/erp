@@ -24,6 +24,9 @@ export function SearchSelect({
   name,
   className = "",
   disabled,
+  invalid,
+  describedBy,
+  required,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -34,6 +37,9 @@ export function SearchSelect({
   name?: string;
   className?: string;
   disabled?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+  required?: boolean;
 }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
@@ -184,6 +190,9 @@ export function SearchSelect({
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
+        aria-required={required || undefined}
         disabled={disabled}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => (open ? close() : show())}

@@ -33,3 +33,7 @@
 | `#/mat-hang` `/mat-hang/:id` | Danh mục mặt hàng (chi tiết: tab Quy cách / Sản xuất / Đơn hàng / NVL & NCC / Kho & lô / QC / Thông số máy / Tài liệu / Lịch sử) |
 | `#/nvl` `#/may` `#/thong-so` `#/bom` `#/ncc` | Danh mục |
 | `#/nhan-su` `#/phan-quyen` `#/phe-duyet` `#/nhat-ky` `#/cau-hinh` | Quản trị |
+
+- Chi tiết `#/don-hang/:id` và `#/lenh-san-xuat/:id`: thẻ **Bàn giao & bước tiếp theo** (bước hiện tại, bộ phận, việc tiếp theo + nút mở, điều kiện chuyển bước, vướng mắc, lịch sử gần nhất).
+- Bảng đơn hàng / kho / QC: cột **Bước tiếp** kèm bộ phận phụ trách; lọc / sắp xếp / ẩn cột / xuất CSV giữ theo phiên.
+- `#/qc/truy-xuat`: chỉ tổng hợp phiếu QC theo PO + lô trong dữ liệu demo, chưa có phả hệ lô NVL → BTP → TP.

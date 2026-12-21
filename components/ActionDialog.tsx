@@ -5,23 +5,43 @@ import { CheckCircle2, Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { SearchSelect, type SearchSelectOption } from "./SearchSelect";
 
+export type ActionValues = Record<string, string>;
+
 export type ActionField = {
   name: string;
   label: string;
   type?: "text" | "select" | "textarea" | "date";
-  options?: SearchSelectOption[];
-  placeholder?: string;
+  options?: SearchSelectOption[] | ((values: ActionValues) => SearchSelectOption[]);
+  placeholder?: string | ((values: ActionValues) => string);
   defaultValue?: string;
   section?: string;
   required?: boolean;
   optional?: boolean;
-  hint?: string;
-  unit?: string;
+  /** Field is optional in the base schema but conditionally required by `validate`. */
+  conditional?: boolean;
+  hint?: string | ((values: ActionValues) => string);
+  unit?: string | ((values: ActionValues) => string);
+  /** Recompute options (and reset value if needed) when these fields change. */
+  dependsOn?: string[];
 };
+
+/** Parse vi-VN number input: accepts 1.200 (thousands), 1,5 or 1.5 (decimal); rejects negatives / garbage. */
+export function parseViNumber(raw: string | null | undefined): number | null {
+  const s = String(raw ?? "").trim().replace(/\s/g, "");
+  if (!s) return null;
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) return Number(s.replace(/\./g, ""));
+  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(s)) return Number(s.replace(/\./g, "").replace(",", "."));
+  if (/^\d+([.,]\d+)?$/.test(s)) return Number(s.replace(",", "."));
+  return null;
+}
+
+export function formatViNumber(value: number) {
+  return Number.isInteger(value) ? value.toLocaleString("vi-VN") : value.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+}
 
 function isRequired(f: ActionField) {
   if (f.required !== undefined) return f.required;
-  if (f.optional) return false;
+  if (f.optional || f.conditional) return false;
   if (f.type === "textarea") return false;
   if (/(ghi chú|lý do|mô tả|diễn giải|nội dung|thông tin thêm|nếu có|nếu mua|nếu khác|chứng từ gốc|người nhận \/ xe|hóa đơn \/ po)/i.test(f.label)) return false;
   return true;
@@ -33,9 +53,21 @@ function isNumericField(f: ActionField) {
   return /^(qty|quantity|planKg|actualKg|amount|price|unitPrice|stock|days|limit|percent|rate)$/.test(f.name);
 }
 
-function isValidNumber(raw: string) {
-  const compact = raw.replace(/\s/g, "").replace(/\./g, "").replace(",", ".");
-  return /^-?\d+(\.\d+)?$/.test(compact);
+function resolveOptions(f: ActionField, values: ActionValues): SearchSelectOption[] {
+  return typeof f.options === "function" ? f.options(values) : f.options ?? [];
+}
+
+function optionValue(o: SearchSelectOption) {
+  return typeof o === "string" ? o : o.value;
+}
+
+/** Scroll the form to the first field with an error and move keyboard focus there. */
+function focusField(uid: string, name?: string) {
+  if (!name) return;
+  const el = document.getElementById(`${uid}-${name}`) as HTMLElement | null;
+  if (!el) return;
+  el.scrollIntoView({ block: "center" });
+  el.focus();
 }
 
 export function ActionButton({
@@ -47,6 +79,9 @@ export function ActionButton({
   note,
   nextStep,
   variant = "primary",
+  validate,
+  summary,
+  submit,
 }: {
   label: string;
   title?: string;
@@ -56,24 +91,38 @@ export function ActionButton({
   note?: string;
   nextStep?: string;
   variant?: "primary" | "default" | "ghost";
+  validate?: (values: ActionValues) => Record<string, string>;
+  summary?: (values: ActionValues) => React.ReactNode;
+  submit?: (values: ActionValues) => Promise<void> | void;
 }) {
   const uid = useId();
   const [open, setOpen] = useState(false);
   const [done, setDone] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<ActionValues>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [submitError, setSubmitError] = useState("");
   const timerRef = useRef<number | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const btnClass = variant === "primary" ? "btn-primary" : variant === "ghost" ? "btn-ghost" : "btn";
 
-  const initValues = () =>
-    Object.fromEntries(
-      fields.map((f) => {
-        const first = f.options?.[0];
-        const firstValue = typeof first === "string" ? first : first?.value ?? "";
-        return [f.name, f.defaultValue ?? (f.type === "select" ? firstValue : "")];
-      }),
-    );
+  function buildInitialValues(): ActionValues {
+    const next: ActionValues = {};
+    for (const f of fields) {
+      if (f.defaultValue !== undefined) {
+        next[f.name] = f.defaultValue;
+        continue;
+      }
+      if (f.type === "select") {
+        const opts = resolveOptions(f, next);
+        next[f.name] = opts.length ? optionValue(opts[0]) : "";
+      } else {
+        next[f.name] = "";
+      }
+    }
+    return next;
+  }
 
   useEffect(
     () => () => {
@@ -82,47 +131,129 @@ export function ActionButton({
     [],
   );
 
+  useEffect(() => {
+    if (!open || done) return;
+    const t = window.setTimeout(() => {
+      const first = contentRef.current?.querySelector<HTMLElement>(
+        ".dialog-form-body input, .dialog-form-body textarea, .dialog-form-body .sselect-trigger",
+      );
+      first?.focus({ preventScroll: true });
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [open, done]);
+
   function closeDialog() {
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     setOpen(false);
     setDone(false);
     setSubmitting(false);
     setErrors({});
+    setTouched({});
+    setSubmitError("");
   }
 
-  function setValue(name: string, next: string) {
-    setValues((prev) => ({ ...prev, [name]: next }));
+  function fieldError(f: ActionField, all: ActionValues): string {
+    const raw = String(all[f.name] ?? "").trim();
+    const required = isRequired(f);
+    if (required && !raw) {
+      return f.type === "select" ? `Vui lòng chọn ${f.label.toLowerCase()}.` : `Vui lòng nhập ${f.label.toLowerCase()}.`;
+    }
+    if (raw && f.type !== "select" && f.type !== "date" && isNumericField(f) && parseViNumber(raw) === null) {
+      const unit = typeof f.unit === "function" ? f.unit(all) : f.unit;
+      return `${f.label}: nhập số hợp lệ${unit ? ` (${unit})` : ""}, không âm.`;
+    }
+    return "";
+  }
+
+  function computeErrors(all: ActionValues): Record<string, string> {
+    const nextErrors: Record<string, string> = {};
+    for (const f of fields) {
+      const err = fieldError(f, all);
+      if (err) nextErrors[f.name] = err;
+    }
+    if (validate) {
+      const custom = validate(all);
+      for (const [key, msg] of Object.entries(custom)) {
+        if (msg) nextErrors[key] = msg;
+      }
+    }
+    return nextErrors;
+  }
+
+  function setValue(name: string, rawNext: string) {
+    setSubmitError("");
+    const next: ActionValues = { ...values, [name]: rawNext };
+    const changed = new Set<string>([name]);
+    // Cascade dependent selects in declaration order (e.g. type -> sku -> lot, stage -> machine).
+    let pass = 0;
+    let dirty = true;
+    while (dirty && pass < fields.length + 1) {
+      dirty = false;
+      pass += 1;
+      for (const f of fields) {
+        if (f.type !== "select" || !f.dependsOn?.some((d) => changed.has(d))) continue;
+        const opts = resolveOptions(f, next);
+        const current = next[f.name] ?? "";
+        if (opts.some((o) => optionValue(o) === current)) continue;
+        if (f.defaultValue === "" && current === "") continue;
+        const fallback = opts.length ? optionValue(opts[0]) : "";
+        if (fallback !== current) {
+          next[f.name] = fallback;
+          changed.add(f.name);
+          dirty = true;
+        }
+      }
+    }
+    setValues(next);
+    // Live feedback: re-validate fields already touched or showing errors.
     setErrors((prev) => {
-      if (!prev[name]) return prev;
-      const copy = { ...prev };
-      delete copy[name];
-      return copy;
+      const merged: Record<string, string> = {};
+      const fresh = computeErrors(next);
+      for (const f of fields) {
+        if (touched[f.name] || prev[f.name]) {
+          if (fresh[f.name]) merged[f.name] = fresh[f.name];
+        }
+      }
+      return merged;
     });
   }
 
-  function submit(e: React.FormEvent) {
+  function markTouched(f: ActionField) {
+    setTouched((prev) => (prev[f.name] ? prev : { ...prev, [f.name]: true }));
+    setErrors((prev) => {
+      const fresh = computeErrors(values);
+      const next = { ...prev };
+      if (fresh[f.name]) next[f.name] = fresh[f.name];
+      else delete next[f.name];
+      return next;
+    });
+  }
+
+  async function submitForm(e: React.FormEvent) {
     e.preventDefault();
     if (submitting) return;
-    const nextErrors: Record<string, string> = {};
-    for (const f of fields) {
-      const raw = String(values[f.name] ?? "").trim();
-      const required = isRequired(f);
-      if (required && !raw) {
-        nextErrors[f.name] =
-          f.type === "select" ? `Vui lòng chọn ${f.label.toLowerCase()}.` : `Vui lòng nhập ${f.label.toLowerCase()}.`;
-        continue;
-      }
-      if (raw && f.type !== "select" && f.type !== "date" && isNumericField(f) && !isValidNumber(raw)) {
-        nextErrors[f.name] = `${f.label}: nhập số hợp lệ${f.unit ? ` (${f.unit})` : ""}.`;
-      }
-    }
+    const nextErrors = computeErrors(values);
     setErrors(nextErrors);
+    const allTouched = Object.fromEntries(fields.map((f) => [f.name, true]));
+    setTouched(allTouched);
     const firstError = fields.find((f) => nextErrors[f.name]);
     if (firstError) {
-      requestAnimationFrame(() => document.getElementById(`${uid}-${firstError.name}`)?.focus());
+      requestAnimationFrame(() => focusField(uid, firstError.name));
       return;
     }
+    setSubmitError("");
     setSubmitting(true);
+    if (submit) {
+      try {
+        await submit(values);
+        setSubmitting(false);
+        setDone(true);
+      } catch (err) {
+        setSubmitting(false);
+        setSubmitError(err instanceof Error ? err.message : "Không lưu được. Vui lòng thử lại — dữ liệu đã nhập vẫn được giữ.");
+      }
+      return;
+    }
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
       setSubmitting(false);
@@ -142,6 +273,7 @@ export function ActionButton({
   }
   const hasRequired = fields.some(isRequired);
   const multiSection = sections.length > 1;
+  const summaryNode = open && summary ? summary(values) : null;
 
   return (
     <>
@@ -150,10 +282,12 @@ export function ActionButton({
         className={btnClass}
         onClick={() => {
           if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-          setValues(initValues());
+          setValues(buildInitialValues());
           setErrors({});
+          setTouched({});
           setSubmitting(false);
           setDone(false);
+          setSubmitError("");
           setOpen(true);
         }}
       >
@@ -173,14 +307,16 @@ export function ActionButton({
       >
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-backdrop" />
-          <Dialog.Content className="dialog dialog-form">
+          <Dialog.Content ref={contentRef} className="dialog dialog-form">
             <Dialog.Title asChild>
-              <h2>{done ? "Đã ghi nhận (demo)" : title ?? label}</h2>
+              <h2>{done ? (submit ? "Đã lưu" : "Đã ghi nhận (demo)") : title ?? label}</h2>
             </Dialog.Title>
             <Dialog.Description asChild>
               <p>
                 {done
-                  ? "Thao tác minh họa trên dữ liệu seed — chưa ghi vào backend."
+                  ? submit
+                    ? "Thao tác đã hoàn tất."
+                    : "Thao tác minh họa trên dữ liệu seed — chưa ghi vào backend."
                   : desc ?? "Biểu mẫu demo theo khảo sát nghiệp vụ nhà máy."}
               </p>
             </Dialog.Description>
@@ -199,11 +335,16 @@ export function ActionButton({
                 </div>
               </>
             ) : (
-              <form className="dialog-form-body" onSubmit={submit} noValidate>
+              <form className="dialog-form-body" onSubmit={submitForm} noValidate>
                 {hasRequired ? (
                   <p className="form-required-note">
-                    Trường có dấu <span className="field-req">*</span> là bắt buộc.
+                    Trường có dấu <span className="field-req">*</span> là bắt buộc. Trường còn lại không bắt buộc.
                   </p>
+                ) : null}
+                {submitError ? (
+                  <div className="form-error-banner" role="alert">
+                    {submitError}
+                  </div>
                 ) : null}
                 <div className="form-stack">
                   {sections.map((section, si) => (
@@ -216,11 +357,15 @@ export function ActionButton({
                           const id = `${uid}-${f.name}`;
                           const required = isRequired(f);
                           const error = errors[f.name];
-                          const hintId = f.hint ? `${id}-hint` : undefined;
+                          const hintText = typeof f.hint === "function" ? f.hint(values) : f.hint;
+                          const placeholder = typeof f.placeholder === "function" ? f.placeholder(values) : f.placeholder;
+                          const unit = typeof f.unit === "function" ? f.unit(values) : f.unit;
+                          const hintId = hintText ? `${id}-hint` : undefined;
                           const errorId = error ? `${id}-error` : undefined;
-                          const describedBy = errorId ?? hintId;
+                          const describedBy = [errorId, hintId].filter(Boolean).join(" ") || undefined;
                           const numeric = isNumericField(f);
                           const textInputMode = numeric ? "decimal" : undefined;
+                          const opts = f.type === "select" ? resolveOptions(f, values) : [];
                           return (
                             <div
                               className={`field${f.type === "textarea" ? " span-2" : ""}${error ? " has-error" : ""}`}
@@ -234,9 +379,13 @@ export function ActionButton({
                                       {" "}
                                       *
                                     </span>
-                                  ) : null}
+                                  ) : f.conditional ? (
+                                    <span className="field-conditional"> · có điều kiện</span>
+                                  ) : (
+                                    <span className="field-optional"> · không bắt buộc</span>
+                                  )}
                                 </label>
-                                {f.unit ? <span className="field-unit">{f.unit}</span> : null}
+                                {unit ? <span className="field-unit">{unit}</span> : null}
                               </div>
                               {f.type === "select" ? (
                                 <SearchSelect
@@ -244,8 +393,12 @@ export function ActionButton({
                                   name={f.name}
                                   ariaLabel={f.label}
                                   value={values[f.name] ?? ""}
-                                  options={f.options ?? []}
+                                  options={opts}
+                                  placeholder={placeholder ?? "Chọn…"}
                                   onChange={(next) => setValue(f.name, next)}
+                                  invalid={Boolean(error)}
+                                  describedBy={describedBy}
+                                  required={required}
                                 />
                               ) : f.type === "textarea" ? (
                                 <textarea
@@ -253,10 +406,12 @@ export function ActionButton({
                                   name={f.name}
                                   rows={3}
                                   value={values[f.name] ?? ""}
-                                  placeholder={f.placeholder}
+                                  placeholder={placeholder}
                                   aria-invalid={error ? true : undefined}
                                   aria-describedby={describedBy}
+                                  aria-required={required || undefined}
                                   onChange={(e) => setValue(f.name, e.target.value)}
+                                  onBlur={() => markTouched(f)}
                                 />
                               ) : (
                                 <input
@@ -264,16 +419,18 @@ export function ActionButton({
                                   name={f.name}
                                   type={f.type === "date" ? "date" : "text"}
                                   value={values[f.name] ?? ""}
-                                  placeholder={f.placeholder}
+                                  placeholder={placeholder}
                                   inputMode={textInputMode}
                                   aria-invalid={error ? true : undefined}
                                   aria-describedby={describedBy}
+                                  aria-required={required || undefined}
                                   onChange={(e) => setValue(f.name, e.target.value)}
+                                  onBlur={() => markTouched(f)}
                                 />
                               )}
-                              {f.hint ? (
+                              {hintText ? (
                                 <div className="field-hint" id={hintId}>
-                                  {f.hint}
+                                  {hintText}
                                 </div>
                               ) : null}
                               {error ? (
@@ -288,6 +445,11 @@ export function ActionButton({
                     </section>
                   ))}
                 </div>
+                {summaryNode ? (
+                  <div className="form-summary" aria-live="polite">
+                    {summaryNode}
+                  </div>
+                ) : null}
                 {note ? <p className="form-note">{note}</p> : null}
                 {nextStep ? <p className="form-next">Sau khi lưu: {nextStep}</p> : null}
                 <div className="dialog-actions">
