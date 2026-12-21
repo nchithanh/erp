@@ -13,6 +13,11 @@ const SPARK_COLOR: Record<Tone, string> = {
   neutral: "#94a3b8",
 };
 
+export function fmtDate(iso: string) {
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+}
+
 export function PageHeader({
   title,
   desc,
@@ -85,12 +90,26 @@ export function KpiCard({
   onClick?: () => void;
 }) {
   return (
-    <article className={`kpi-card${trend ? " has-spark" : ""}`}>
+    <article
+      className={`kpi-card${trend ? " has-spark" : ""}${onClick ? " clickable" : ""}`}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (!onClick) return;
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
       <header>
         <span>{label}</span>
-        <button type="button" className="kpi-more" aria-label={`Mở ${label}`} onClick={onClick}>
-          <MoreHorizontal size={16} />
-        </button>
+        {onClick ? (
+          <span className="kpi-more" aria-hidden>
+            <MoreHorizontal size={16} />
+          </span>
+        ) : null}
       </header>
       <div className="kpi-main">
         <strong className="tabular">{value}</strong>
@@ -175,10 +194,12 @@ export function MiniTable({
   cols,
   rows,
   empty = "Chưa có dữ liệu liên kết.",
+  align,
 }: {
   cols: string[];
   rows: React.ReactNode[][];
   empty?: string;
+  align?: ("left" | "center" | "right")[];
 }) {
   if (rows.length === 0) return <div className="detail-empty">{empty}</div>;
   return (
@@ -186,17 +207,24 @@ export function MiniTable({
       <table className="data">
         <thead>
           <tr>
-            {cols.map((c) => (
-              <th key={c}>{c}</th>
+            {cols.map((c, i) => (
+              <th key={c} className={align?.[i] === "right" ? "num" : align?.[i] === "center" ? "cell-center" : undefined}>
+                {c}
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={i}>
-              {r.map((cell, j) => (
-                <td key={j}>{cell}</td>
-              ))}
+              {r.map((cell, j) => {
+                const numeric = align?.[j] === "right" || (align?.[j] === undefined && typeof cell === "number");
+                return (
+                  <td key={j} className={numeric ? "num tabular" : align?.[j] === "center" ? "cell-center" : undefined}>
+                    {cell}
+                  </td>
+                );
+              })}
             </tr>
           ))}
         </tbody>

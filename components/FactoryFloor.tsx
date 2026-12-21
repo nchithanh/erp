@@ -14,6 +14,21 @@ import {
 } from "@/lib/seed";
 import type { RoleId } from "@/lib/types";
 
+function parseKg(raw: string): number | null {
+  const s = raw.trim().replace(/\s/g, "");
+  if (!s) return null;
+  let normalized: string;
+  if (s.includes(",")) normalized = s.replace(/\./g, "").replace(",", ".");
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) normalized = s.replace(/\./g, "");
+  else normalized = s;
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
+  return Number(normalized);
+}
+
+function fmtKg(n: number) {
+  return n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+}
+
 export function FactoryFloor({ role }: { role: RoleId }) {
   const running = workOrders.filter((w) => w.status === "Đang thực hiện" || w.status === "Chờ");
   const [lsxId, setLsxId] = useState(running[0]?.id ?? workOrders[0].id);
@@ -22,6 +37,10 @@ export function FactoryFloor({ role }: { role: RoleId }) {
   const [machine, setMachine] = useState(wo.machine);
   const [qty, setQty] = useState(String(wo.actualKg || 0));
   const [scrap, setScrap] = useState("0");
+  const [returned, setReturned] = useState("0");
+  const [waste, setWaste] = useState("0");
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState("");
   const [confirmDone, setConfirmDone] = useState(false);
 
@@ -35,9 +54,75 @@ export function FactoryFloor({ role }: { role: RoleId }) {
     [wo],
   );
 
+  const parsed = {
+    qty: parseKg(qty),
+    scrap: parseKg(scrap),
+    returned: parseKg(returned),
+    waste: parseKg(waste),
+  };
+  const valid =
+    parsed.qty !== null && parsed.scrap !== null && parsed.returned !== null && parsed.waste !== null;
+  const totalOutput = valid
+    ? (parsed.qty as number) + (parsed.scrap as number) + (parsed.returned as number) + (parsed.waste as number)
+    : null;
+
+  function setField(name: "qty" | "scrap" | "returned" | "waste", value: string, setter: (v: string) => void) {
+    setter(value);
+    setErrors((prev) => {
+      if (!prev[name]) return prev;
+      const copy = { ...prev };
+      delete copy[name];
+      return copy;
+    });
+  }
+
+  function validate() {
+    const next: Record<string, string> = {};
+    const map: Record<string, [string, string]> = {
+      qty: ["qty", "Sản lượng đạt"],
+      scrap: ["scrap", "Phế phẩm"],
+      returned: ["returned", "Trả về công đoạn trước"],
+      waste: ["waste", "Hao hụt"],
+    };
+    for (const [key, [, label]] of Object.entries(map)) {
+      const val = String({ qty, scrap, returned, waste }[key] ?? "").trim();
+      if (!val) {
+        next[key] = `Vui lòng nhập ${label.toLowerCase()} (kg).`;
+      } else if (parseKg(val) === null) {
+        next[key] = `${label}: nhập số kg hợp lệ (không âm).`;
+      }
+    }
+    setErrors(next);
+    const first = Object.keys(next)[0];
+    if (first) {
+      requestAnimationFrame(() => document.getElementById(`factory-${first}`)?.focus());
+      return false;
+    }
+    return true;
+  }
+
   function save(done: boolean) {
-    setToast(done ? `Đã ghi nhận hoàn thành ${wo.id} (minh họa, chưa lưu server).` : `Đã lưu sản lượng ${qty} kg cho ${wo.id} (minh họa).`);
-    window.setTimeout(() => setToast(""), 2800);
+    if (saving) return;
+    if (!validate()) return;
+    setSaving(true);
+    setToast(
+      done
+        ? `Đã ghi nhận hoàn thành ${wo.id} (minh họa, chưa lưu server).`
+        : `Đã lưu sản lượng ${wo.id}: tổng xuất SX ${fmtKg(totalOutput ?? 0)} kg (minh họa).`,
+    );
+    window.setTimeout(() => {
+      setToast("");
+      setSaving(false);
+    }, 1600);
+  }
+
+  function fieldError(name: string) {
+    if (!errors[name]) return null;
+    return (
+      <div className="field-error" id={`factory-${name}-error`} role="alert">
+        {errors[name]}
+      </div>
+    );
   }
 
   return (
@@ -87,6 +172,10 @@ export function FactoryFloor({ role }: { role: RoleId }) {
                 setMachine(picked.machine);
                 setQty(String(picked.actualKg || 0));
               }
+              setScrap("0");
+              setReturned("0");
+              setWaste("0");
+              setErrors({});
             }}
           />
           <div className="big tabular" style={{ marginTop: "0.6rem" }}>
@@ -111,16 +200,67 @@ export function FactoryFloor({ role }: { role: RoleId }) {
         </div>
         <div className="factory-card">
           <h2>SẢN LƯỢNG THỰC TẾ (KG)</h2>
-          <input className="qty-input tabular" value={qty} onChange={(e) => setQty(e.target.value)} inputMode="decimal" />
-          <label style={{ display: "block", marginTop: "0.7rem" }}>
-            Phế phẩm / hao hụt (kg)
-            <input
-              className="qty-input tabular"
-              style={{ height: "3.2rem", fontSize: "1.4rem", marginTop: "0.3rem" }}
-              value={scrap}
-              onChange={(e) => setScrap(e.target.value)}
-            />
-          </label>
+          <p className="factory-balance-note">
+            Xuất SX = Đạt + Phế phẩm + Trả về + Hao hụt
+          </p>
+          <div className="factory-qty-grid">
+            <label className="factory-field">
+              Sản lượng đạt (kg)
+              <input
+                id="factory-qty"
+                className={`qty-input tabular${errors.qty ? " has-error" : ""}`}
+                value={qty}
+                onChange={(e) => setField("qty", e.target.value, setQty)}
+                inputMode="decimal"
+                aria-invalid={errors.qty ? true : undefined}
+                aria-describedby={errors.qty ? "factory-qty-error" : undefined}
+              />
+              {fieldError("qty")}
+            </label>
+            <label className="factory-field">
+              Phế phẩm (kg)
+              <input
+                id="factory-scrap"
+                className={`qty-input tabular${errors.scrap ? " has-error" : ""}`}
+                value={scrap}
+                onChange={(e) => setField("scrap", e.target.value, setScrap)}
+                inputMode="decimal"
+                aria-invalid={errors.scrap ? true : undefined}
+                aria-describedby={errors.scrap ? "factory-scrap-error" : undefined}
+              />
+              {fieldError("scrap")}
+            </label>
+            <label className="factory-field">
+              Trả về công đoạn trước (kg)
+              <input
+                id="factory-returned"
+                className={`qty-input tabular${errors.returned ? " has-error" : ""}`}
+                value={returned}
+                onChange={(e) => setField("returned", e.target.value, setReturned)}
+                inputMode="decimal"
+                aria-invalid={errors.returned ? true : undefined}
+                aria-describedby={errors.returned ? "factory-returned-error" : undefined}
+              />
+              {fieldError("returned")}
+            </label>
+            <label className="factory-field">
+              Hao hụt (kg)
+              <input
+                id="factory-waste"
+                className={`qty-input tabular${errors.waste ? " has-error" : ""}`}
+                value={waste}
+                onChange={(e) => setField("waste", e.target.value, setWaste)}
+                inputMode="decimal"
+                aria-invalid={errors.waste ? true : undefined}
+                aria-describedby={errors.waste ? "factory-waste-error" : undefined}
+              />
+              {fieldError("waste")}
+            </label>
+          </div>
+          <div className="factory-total tabular" aria-live="polite">
+            <span>Tổng xuất SX dự kiến</span>
+            <strong>{totalOutput !== null ? `${fmtKg(totalOutput)} kg` : "—"}</strong>
+          </div>
         </div>
         <div className="factory-card">
           <h2>THÔNG SỐ MÁY THEO CẤU HÌNH</h2>
@@ -139,10 +279,10 @@ export function FactoryFloor({ role }: { role: RoleId }) {
           <p style={{ color: "var(--erp-muted)" }}>Máy đang chọn: {machineName(machine)}</p>
         </div>
         <div className="factory-actions">
-          <button type="button" onClick={() => save(false)}>
-            Lưu sản lượng
+          <button type="button" onClick={() => save(false)} disabled={saving}>
+            {saving ? "Đang lưu…" : "Lưu sản lượng"}
           </button>
-          <button type="button" className="btn-primary" onClick={() => setConfirmDone(true)}>
+          <button type="button" className="btn-primary" onClick={() => setConfirmDone(true)} disabled={saving}>
             Xác nhận hoàn thành
           </button>
         </div>
@@ -150,7 +290,7 @@ export function FactoryFloor({ role }: { role: RoleId }) {
       {confirmDone ? (
         <ConfirmDialog
           title="Hoàn thành lệnh sản xuất"
-          body={`Xác nhận hoàn thành ${wo.id} với sản lượng ${qty} kg và hao hụt ${scrap} kg? Demo chỉ ghi nhận trên màn hình.`}
+          body={`Xác nhận hoàn thành ${wo.id}? Đạt ${qty} kg · Phế phẩm ${scrap} kg · Trả về ${returned} kg · Hao hụt ${waste} kg · Tổng xuất SX ${totalOutput !== null ? fmtKg(totalOutput) : "—"} kg. Demo chỉ ghi nhận trên màn hình.`}
           confirmLabel="Xác nhận hoàn thành"
           onCancel={() => setConfirmDone(false)}
           onConfirm={() => {

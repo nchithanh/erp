@@ -1,6 +1,7 @@
 "use client";
 
 import * as Tabs from "@radix-ui/react-tabs";
+import { useState } from "react";
 import { ActionButton } from "./ActionDialog";
 import { Badge } from "./Badge";
 import { EmptyState, KpiStrip, MiniTable, SectionHeader } from "./ui";
@@ -42,7 +43,13 @@ function dueLabel(tone: string) {
   return "Còn hạn";
 }
 
+function fmtDate(iso: string) {
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+}
+
 export function OrderDetail({ id }: { id: string }) {
+  const [tab, setTab] = useState("overview");
   const order = orders.find((o) => o.id === id);
   if (!order) {
     return (
@@ -96,28 +103,31 @@ export function OrderDetail({ id }: { id: string }) {
               variant="default"
               title={`Ghi nhận giao hàng · ${order.id}`}
               fields={[
-                { name: "date", label: "Ngày giao", type: "date" },
-                { name: "qty", label: "Số lượng giao (kg)", placeholder: `${order.qtyKg}` },
-                { name: "lot", label: "Lô TP", type: "select", options: ["TP-1101", "TP-1102", "TP-1103"] },
-                { name: "note", label: "Ghi chú", type: "textarea" },
+                { name: "date", label: "Ngày giao", type: "date", section: "Thông tin giao hàng" },
+                { name: "qty", label: "Số lượng giao", unit: "kg", section: "Thông tin giao hàng", placeholder: `${order.qtyKg}`, hint: `Sản lượng PO: ${order.qtyKg} kg.` },
+                { name: "lot", label: "Lô TP", type: "select", section: "Thông tin giao hàng", options: ["TP-1101", "TP-1102", "TP-1103"] },
+                { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
               ]}
+              nextStep="Lô TP và trạng thái giao hàng cập nhật theo phiếu; công nợ PO đối chiếu khi xuất hóa đơn."
             />
             <ActionButton
               label="Cập nhật đơn hàng"
               title={`Cập nhật đơn hàng · ${order.id}`}
               fields={[
-                { name: "qty", label: "Sản lượng (kg)", defaultValue: String(order.qtyKg) },
-                { name: "due", label: "Hạn giao", defaultValue: order.due },
+                { name: "qty", label: "Sản lượng", unit: "kg", section: "Thông tin điều chỉnh", defaultValue: String(order.qtyKg) },
+                { name: "due", label: "Hạn giao", type: "date", section: "Thông tin điều chỉnh", defaultValue: order.due },
                 {
                   name: "status",
                   label: "Trạng thái",
                   type: "select",
+                  section: "Thông tin điều chỉnh",
                   options: ["Chờ duyệt mẫu", "Đang sản xuất", "Trễ hạn", "Đã giao"],
                   defaultValue: order.status,
                 },
-                { name: "note", label: "Lý do thay đổi", type: "textarea" },
+                { name: "note", label: "Lý do thay đổi", type: "textarea", section: "Lý do thay đổi" },
               ]}
               note="Dữ liệu đã qua công đoạn không mở sửa tự do — thay đổi cần ghi nhận lý do."
+              nextStep="Thay đổi hạn giao/trạng thái cập nhật cảnh báo đơn và kế hoạch sản xuất liên quan."
             />
           </div>
         </div>
@@ -144,7 +154,7 @@ export function OrderDetail({ id }: { id: string }) {
           </div>
           <div>
             <dt>Hạn giao</dt>
-            <dd className="tabular">{order.due}</dd>
+            <dd className="tabular">{fmtDate(order.due)}</dd>
           </div>
           <div>
             <dt>Công đoạn</dt>
@@ -158,21 +168,22 @@ export function OrderDetail({ id }: { id: string }) {
       </div>
       <KpiStrip
         items={[
-          { label: "Sản lượng", value: `${order.qtyKg} kg`, hint: "Theo PO" },
-          { label: "Bước hoàn thành", value: `${done}/${steps.length}`, hint: "Luồng xuyên suốt", pill: `${done} bước`, tone: "success" },
-          { label: "Lệnh SX", value: lsx.length, hint: "Gắn đơn này" },
+          { label: "Sản lượng", value: `${order.qtyKg} kg`, hint: "Theo PO · bấm xem tổng quan", onClick: () => setTab("overview") },
+          { label: "Bước hoàn thành", value: `${done}/${steps.length}`, hint: "Bấm để xem luồng", pill: `${done} bước`, tone: "success", onClick: () => setTab("overview") },
+          { label: "Lệnh SX", value: lsx.length, hint: "Bấm để mở tab lệnh", onClick: () => setTab("lsx") },
           {
             label: "Cảnh báo hạn",
             value: dueLabel(order.dueTone),
-            hint: order.due,
+            hint: `${fmtDate(order.due)} · bấm để xem giao hàng`,
             tone: order.dueTone,
             pill: order.dueTone === "danger" ? "Trễ" : order.dueTone === "warning" ? "Gần hạn" : "Đúng hạn",
+            onClick: () => setTab("delivery"),
           },
         ]}
       />
 
       <div className="panel vantus-card detail-tabs-card">
-        <Tabs.Root defaultValue="overview">
+        <Tabs.Root value={tab} onValueChange={setTab}>
           <Tabs.List className="tabs" aria-label="Thông tin đơn hàng">
             <Tabs.Trigger className="tab" value="overview">
               Tổng quan
@@ -225,7 +236,7 @@ export function OrderDetail({ id }: { id: string }) {
                   <div>
                     <dt>Hạn giao</dt>
                     <dd className="tabular">
-                      {order.due}{" "}
+                      {fmtDate(order.due)}{" "}
                       <Badge tone={order.dueTone}>{dueLabel(order.dueTone)}</Badge>
                     </dd>
                   </div>
@@ -289,6 +300,7 @@ export function OrderDetail({ id }: { id: string }) {
                       {w.status}
                     </Badge>,
                   ])}
+                  align={["left", "left", "left", "left", "right", "right", "left"]}
                   empty="PO chưa có lệnh sản xuất (minh họa)."
                 />
               </div>
@@ -397,6 +409,7 @@ export function OrderDetail({ id }: { id: string }) {
                         </span>,
                       ];
                     })}
+                    align={["left", "left", "left", "left", "right", "right", "right", "right"]}
                     empty="Chưa map NVL cho mặt hàng này."
                   />
                 </div>
@@ -422,6 +435,7 @@ export function OrderDetail({ id }: { id: string }) {
                         {p.status}
                       </Badge>,
                     ])}
+                    align={["left", "left", "left", "left", "right", "left"]}
                     empty="PO chưa có đề nghị mua hàng liên quan (minh họa)."
                   />
                 </div>
@@ -471,6 +485,7 @@ export function OrderDetail({ id }: { id: string }) {
                         {l.status}
                       </Badge>,
                     ])}
+                    align={["left", "left", "left", "right", "left", "left"]}
                     empty="Chưa có lô TP / BTP cho mặt hàng này (minh họa)."
                   />
                 </div>
@@ -496,6 +511,7 @@ export function OrderDetail({ id }: { id: string }) {
                         {l.status}
                       </Badge>,
                     ])}
+                    align={["left", "left", "left", "right", "left", "left"]}
                     empty="Chưa có lô NVL trong seed cho nhóm nguyên liệu này."
                   />
                 </div>
@@ -519,6 +535,7 @@ export function OrderDetail({ id }: { id: string }) {
                       m.qty,
                       m.status,
                     ])}
+                    align={["left", "left", "left", "left", "right", "left"]}
                     empty="Chưa có phiếu kho gắn mặt hàng / NVL này."
                   />
                 </div>
@@ -567,6 +584,7 @@ export function OrderDetail({ id }: { id: string }) {
                         {d.status}
                       </Badge>,
                     ])}
+                    align={["left", "left", "left", "right", "left"]}
                     empty="Chưa ghi nhận lỗi cho PO này."
                   />
                 </div>
@@ -595,6 +613,7 @@ export function OrderDetail({ id }: { id: string }) {
                       </Badge>,
                       d.feedback,
                     ])}
+                    align={["left", "left", "right", "left", "left"]}
                     empty="Chưa phát sinh công nợ / hóa đơn cho PO này."
                   />
                 </div>
@@ -617,6 +636,7 @@ export function OrderDetail({ id }: { id: string }) {
                       </Badge>,
                       d.feedback,
                     ])}
+                    align={["left", "left", "right", "left", "left"]}
                     empty="Khách chưa có dòng công nợ trong seed."
                   />
                 </div>

@@ -6,7 +6,7 @@ import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { ActionButton } from "./ActionDialog";
 import { Badge } from "./Badge";
-import { EmptyState, KpiStrip, MiniTable, SectionHeader } from "./ui";
+import { EmptyState, KpiStrip, MiniTable, SectionHeader, fmtDate } from "./ui";
 import { go } from "@/lib/hash";
 import {
   WAREHOUSE_LABEL,
@@ -119,13 +119,14 @@ export function ProductDetail({ id }: { id: string }) {
               label="Cập nhật mặt hàng"
               title={`Cập nhật mặt hàng · ${p.id}`}
               fields={[
-                { name: "name", label: "Tên mặt hàng", defaultValue: p.name },
-                { name: "size", label: "Quy cách", defaultValue: p.size },
-                { name: "color", label: "Màu", defaultValue: p.color },
-                { name: "pack", label: "Đóng gói", type: "select", options: ["Kg", "Cuộn"], defaultValue: p.pack },
-                { name: "thickness", label: "Độ dày", defaultValue: p.thickness, placeholder: "VD: 60 µm" },
-                { name: "status", label: "Trạng thái", type: "select", options: ["Đang dùng", "Ngừng dùng"], defaultValue: p.status },
+                { name: "name", label: "Tên mặt hàng", defaultValue: p.name, section: "Thông tin chung" },
+                { name: "size", label: "Quy cách", defaultValue: p.size, section: "Quy cách & đóng gói" },
+                { name: "color", label: "Màu", defaultValue: p.color, section: "Quy cách & đóng gói" },
+                { name: "pack", label: "Đóng gói", type: "select", section: "Quy cách & đóng gói", options: ["Kg", "Cuộn"], defaultValue: p.pack },
+                { name: "thickness", label: "Độ dày", section: "Quy cách & đóng gói", defaultValue: p.thickness, placeholder: "VD: 60 µm" },
+                { name: "status", label: "Trạng thái", type: "select", section: "Thông tin chung", options: ["Đang dùng", "Ngừng dùng"], defaultValue: p.status },
               ]}
+              nextStep="Thay đổi quy cách/trạng thái áp dụng cho đơn và lệnh mới; chứng từ đã phát hành giữ nguyên."
             />
           </div>
         </div>
@@ -158,10 +159,10 @@ export function ProductDetail({ id }: { id: string }) {
       </div>
       <KpiStrip
         items={[
-          { label: "PO gắn mặt hàng", value: related.length, hint: "Từ seed đơn hàng", pill: `${related.length} PO` },
-          { label: "Sản lượng PO", value: `${qty} kg`, hint: "Tổng kg minh họa" },
-          { label: "Tồn theo lô", value: `${stock} kg`, hint: "Cộng lô cùng mã" },
-          { label: "Độ dày", value: p.thickness, hint: "Quy chuẩn kỹ thuật" },
+          { label: "PO gắn mặt hàng", value: related.length, hint: "Bấm để mở tab Đơn hàng", pill: `${related.length} PO`, onClick: () => setTab("Đơn hàng") },
+          { label: "Sản lượng PO", value: `${qty} kg`, hint: "Bấm để mở tab Đơn hàng", onClick: () => setTab("Đơn hàng") },
+          { label: "Tồn theo lô", value: `${stock} kg`, hint: "Bấm để mở tab Kho & lô", onClick: () => setTab("Kho & lô") },
+          { label: "Độ dày", value: p.thickness, hint: "Bấm để mở tab Quy cách", onClick: () => setTab("Quy cách") },
         ]}
       />
       <div className="panel vantus-card detail-tabs-card">
@@ -311,6 +312,7 @@ export function ProductDetail({ id }: { id: string }) {
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
                   cols={["LSX", "PO", "Công đoạn", "Máy", "KH kg", "TT kg", "Trạng thái"]}
+                  align={["left", "left", "left", "left", "right", "right", "left"]}
                   rows={lsx.map((w) => [
                     <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/lenh-san-xuat/${w.id}`)}>
                       {w.id}
@@ -342,6 +344,7 @@ export function ProductDetail({ id }: { id: string }) {
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
                   cols={["PO", "Khách hàng", "SL kg", "Hạn giao", "Công đoạn", "Trạng thái"]}
+                  align={["left", "left", "right", "left", "left", "left"]}
                   rows={related.map((o) => [
                     <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/don-hang/${o.id}`)}>
                       {o.id}
@@ -353,7 +356,7 @@ export function ProductDetail({ id }: { id: string }) {
                       {o.qtyKg}
                     </span>,
                     <span key="due" className="tabular">
-                      {o.due}
+                      {fmtDate(o.due)}
                     </span>,
                     o.stage,
                     <Badge key="status" tone={o.statusTone}>
@@ -373,6 +376,7 @@ export function ProductDetail({ id }: { id: string }) {
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
                     cols={["Mã NVL", "Tên", "Nhóm", "ĐVT", "Tồn kho NVL", "Định mức", "Hao hụt", "Giá"]}
+                  align={["left", "left", "left", "left", "right", "right", "right", "right"]}
                     rows={mats.map((m) => {
                       const spec = materialSpec(m.id);
                       return [
@@ -428,6 +432,7 @@ export function ProductDetail({ id }: { id: string }) {
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
                     cols={["Mã lô", "Mã hàng", "Kho", "SL", "ĐVT", "Trạng thái"]}
+                  align={["left", "left", "left", "right", "left", "left"]}
                     rows={productLots.map((l) => [
                       <span key="id" className="tabular">
                         {l.id}
@@ -453,6 +458,7 @@ export function ProductDetail({ id }: { id: string }) {
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
                     cols={["Mã lô", "Mã NVL", "Kho", "SL", "ĐVT", "Trạng thái"]}
+                  align={["left", "left", "left", "right", "left", "left"]}
                     rows={nvlLots.map((l) => [
                       <span key="id" className="tabular">
                         {l.id}
@@ -509,6 +515,7 @@ export function ProductDetail({ id }: { id: string }) {
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
                     cols={["Mã lỗi", "PO", "Công đoạn", "Mô tả", "SL", "Trạng thái"]}
+                  align={["left", "left", "left", "left", "right", "left"]}
                     rows={poDefects.map((d) => [
                       <span key="id" className="tabular">
                         {d.id}

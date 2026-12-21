@@ -7,3 +7,4 @@
 - Công nhân không thấy quản trị, danh mục sâu, công nợ
 - Không form 40–50 trường cùng lúc; bảng mặc định ít cột
 - Sửa dữ liệu đã qua công đoạn: demo chỉ xem + cảnh báo, không mở sửa tự do
+- Phân quyền demo mới ở mức menu theo `ROLE_GROUPS` (`lib/nav.ts`), chưa chặn route hash gõ trực tiếp (không có backend); không tự thêm luật chặn để tránh đổi phân quyền và vỡ liên kết chéo hồ sơ

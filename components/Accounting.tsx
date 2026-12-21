@@ -110,6 +110,7 @@ function AccKpi({
   pill,
   tone,
   hint,
+  onClick,
 }: {
   label: string;
   value: string;
@@ -118,9 +119,10 @@ function AccKpi({
   pill: string;
   tone: "info" | "success" | "warning" | "danger";
   hint: string;
+  onClick?: () => void;
 }) {
-  return (
-    <article className="dash-kpi">
+  const content = (
+    <>
       <div className="dash-kpi-top">
         <span>{label}</span>
         <i className="dash-kpi-icon">{icon}</i>
@@ -133,8 +135,16 @@ function AccKpi({
         <em className={tone}>{pill}</em>
         <span>{hint}</span>
       </div>
-    </article>
+    </>
   );
+  if (onClick) {
+    return (
+      <button type="button" className="dash-kpi clickable" onClick={onClick}>
+        {content}
+      </button>
+    );
+  }
+  return <article className="dash-kpi">{content}</article>;
 }
 
 function PeriodPicker({
@@ -211,16 +221,17 @@ function A3ActionInvoice() {
       title="Lập hóa đơn bán ra"
       desc="Ghi nhận doanh thu bán hàng theo PO, tính VAT đầu ra và hạn thu tiền theo điều khoản khách hàng."
       fields={[
-        { name: "date", label: "Ngày hóa đơn", type: "date", defaultValue: ACCOUNTING_TODAY },
-        { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => c.name) },
-        { name: "po", label: "PO / hợp đồng" },
-        { name: "product", label: "Mặt hàng", type: "select", options: ["MH-PE-01 · Cuộn PE", "MH-OPP-02 · Cuộn OPP", "MH-HD-03 · Cuộn HD", "MH-PP-04 · Cuộn PP"] },
-        { name: "qty", label: "Sản lượng (kg)" },
-        { name: "price", label: "Đơn giá (đ/kg)" },
-        { name: "vat", label: "Thuế VAT", type: "select", options: ["8%", "10%"] },
-        { name: "note", label: "Ghi chú", type: "textarea" },
+        { name: "date", label: "Ngày hóa đơn", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & khách hàng" },
+        { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => c.name), section: "Chứng từ & khách hàng" },
+        { name: "po", label: "PO / hợp đồng", placeholder: "VD: PO-1025", hint: "Mã đơn hàng hoặc hợp đồng liên kết để đối soát doanh thu." , section: "Chứng từ & khách hàng" },
+        { name: "product", label: "Mặt hàng", type: "select", options: ["MH-PE-01 · Cuộn PE", "MH-OPP-02 · Cuộn OPP", "MH-HD-03 · Cuộn HD", "MH-PP-04 · Cuộn PP"], section: "Hàng hóa & thuế" },
+        { name: "qty", label: "Sản lượng", unit: "kg", placeholder: "VD: 2500", section: "Hàng hóa & thuế" },
+        { name: "price", label: "Đơn giá", unit: "đ/kg", placeholder: "VD: 42000", section: "Hàng hóa & thuế" },
+        { name: "vat", label: "Thuế VAT", type: "select", options: ["8%", "10%"], section: "Hàng hóa & thuế" },
+        { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
       ]}
       confirmLabel="Ghi nhận hóa đơn (demo)"
+      nextStep="Hóa đơn ghi nhận doanh thu, VAT đầu ra và công nợ phải thu theo khách hàng (demo)."
     />
   );
 }
@@ -232,12 +243,13 @@ function AddExpenseAction() {
       title="Ghi nhận chi phí"
       desc="Nhập chi phí phát sinh theo nhóm giá vốn, bán hàng hoặc quản lý; chứng từ gốc đính kèm sau."
       fields={[
-        { name: "date", label: "Ngày chứng từ", type: "date", defaultValue: ACCOUNTING_TODAY },
+        { name: "date", label: "Ngày chứng từ", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & phân loại" },
         {
           name: "group",
           label: "Nhóm chi phí",
           type: "select",
           options: ["Giá vốn hàng bán", "Chi phí bán hàng", "Chi phí quản lý"],
+          section: "Chứng từ & phân loại",
         },
         {
           name: "item",
@@ -253,13 +265,15 @@ function AddExpenseAction() {
             "Mặt bằng & dịch vụ",
             "Chi phí quản lý khác",
           ],
+          section: "Chứng từ & phân loại",
         },
-        { name: "supplier", label: "Nhà cung cấp / đối tượng", type: "select", options: suppliers.map((s) => s.name) },
-        { name: "amount", label: "Số tiền (đ)" },
-        { name: "vat", label: "VAT đầu vào", type: "select", options: ["10%", "8%", "Không VAT"] },
-        { name: "note", label: "Diễn giải", type: "textarea" },
+        { name: "supplier", label: "Nhà cung cấp / đối tượng", type: "select", options: suppliers.map((s) => s.name), section: "Chứng từ & phân loại" },
+        { name: "amount", label: "Số tiền", unit: "đ", placeholder: "VD: 15000000", section: "Số tiền & thuế" },
+        { name: "vat", label: "VAT đầu vào", type: "select", options: ["10%", "8%", "Không VAT"], section: "Số tiền & thuế" },
+        { name: "note", label: "Diễn giải", type: "textarea", section: "Ghi chú" },
       ]}
       confirmLabel="Ghi nhận chi phí (demo)"
+      nextStep="Chi phí được phân bổ vào giá vốn / bán hàng / quản lý để tính lợi nhuận kỳ (demo)."
       variant="default"
     />
   );
@@ -272,14 +286,15 @@ function ReceiveMoneyAction() {
       title="Ghi nhận thu tiền khách hàng"
       desc="Lập phiếu thu cho hóa đơn bán ra; cập nhật số đã thu và dư nợ phải thu."
       fields={[
-        { name: "date", label: "Ngày thu", type: "date", defaultValue: ACCOUNTING_TODAY },
-        { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => c.name) },
-        { name: "ref", label: "Hóa đơn / PO" },
-        { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"] },
-        { name: "amount", label: "Số tiền thu (đ)" },
-        { name: "note", label: "Ghi chú", type: "textarea" },
+        { name: "date", label: "Ngày thu", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & khách hàng" },
+        { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => c.name), section: "Chứng từ & khách hàng" },
+        { name: "ref", label: "Hóa đơn / PO", placeholder: "VD: HĐ-2026-001", hint: "Chứng từ gốc dùng để đối trừ công nợ phải thu.", section: "Chứng từ & khách hàng" },
+        { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"], section: "Số tiền & ghi chú" },
+        { name: "amount", label: "Số tiền thu", unit: "đ", placeholder: "VD: 50000000", section: "Số tiền & ghi chú" },
+        { name: "note", label: "Ghi chú", type: "textarea", section: "Số tiền & ghi chú" },
       ]}
       confirmLabel="Lập phiếu thu (demo)"
+      nextStep="Phiếu thu cập nhật số đã thu, dư nợ phải thu và dòng tiền vào (demo)."
     />
   );
 }
@@ -291,14 +306,15 @@ function PaySupplierAction() {
       title="Ghi nhận trả tiền nhà cung cấp"
       desc="Lập phiếu chi thanh toán hóa đơn mua vào; cập nhật công nợ phải trả."
       fields={[
-        { name: "date", label: "Ngày chi", type: "date", defaultValue: ACCOUNTING_TODAY },
-        { name: "supplier", label: "Nhà cung cấp", type: "select", options: suppliers.map((s) => s.name) },
-        { name: "ref", label: "Hóa đơn mua vào" },
-        { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"] },
-        { name: "amount", label: "Số tiền chi (đ)" },
-        { name: "note", label: "Ghi chú", type: "textarea" },
+        { name: "date", label: "Ngày chi", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & nhà cung cấp" },
+        { name: "supplier", label: "Nhà cung cấp", type: "select", options: suppliers.map((s) => s.name), section: "Chứng từ & nhà cung cấp" },
+        { name: "ref", label: "Hóa đơn mua vào", placeholder: "VD: HĐM-2026-014", hint: "Chứng từ gốc dùng để đối trừ công nợ phải trả.", section: "Chứng từ & nhà cung cấp" },
+        { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"], section: "Số tiền & ghi chú" },
+        { name: "amount", label: "Số tiền chi", unit: "đ", placeholder: "VD: 20000000", section: "Số tiền & ghi chú" },
+        { name: "note", label: "Ghi chú", type: "textarea", section: "Số tiền & ghi chú" },
       ]}
       confirmLabel="Lập phiếu chi (demo)"
+      nextStep="Phiếu chi cập nhật công nợ phải trả và dòng tiền ra (demo)."
       variant="default"
     />
   );
@@ -312,35 +328,38 @@ function CreateVoucherActions() {
         title="Lập phiếu thu"
         desc="Ghi nhận tiền thu từ khách hàng hoặc thu khác."
         fields={[
-          { name: "date", label: "Ngày phiếu", type: "date", defaultValue: ACCOUNTING_TODAY },
-          { name: "category", label: "Loại thu", type: "select", options: ["Thu tiền khách hàng", "Thu khác"] },
-          { name: "partner", label: "Người nộp / khách hàng", type: "select", options: customers.map((c) => c.name) },
-          { name: "ref", label: "Chứng từ gốc" },
-          { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"] },
-          { name: "amount", label: "Số tiền (đ)" },
-          { name: "note", label: "Diễn giải", type: "textarea" },
+          { name: "date", label: "Ngày phiếu", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & đối tượng" },
+          { name: "category", label: "Loại thu", type: "select", options: ["Thu tiền khách hàng", "Thu khác"], section: "Chứng từ & đối tượng" },
+          { name: "partner", label: "Người nộp / khách hàng", type: "select", options: customers.map((c) => c.name), section: "Chứng từ & đối tượng" },
+          { name: "ref", label: "Chứng từ gốc", placeholder: "VD: HĐ-2026-001 / UNC", section: "Chứng từ & đối tượng" },
+          { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"], section: "Số tiền & ghi chú" },
+          { name: "amount", label: "Số tiền", unit: "đ", placeholder: "VD: 12000000", section: "Số tiền & ghi chú" },
+          { name: "note", label: "Diễn giải", type: "textarea", section: "Số tiền & ghi chú" },
         ]}
         confirmLabel="Lập phiếu thu (demo)"
+        nextStep="Phiếu thu được ghi vào sổ quỹ và dòng tiền vào (demo)."
       />
       <ActionButton
         label="Lập phiếu chi"
         title="Lập phiếu chi"
         desc="Ghi nhận tiền chi trả nhà cung cấp hoặc chi phí hoạt động."
         fields={[
-          { name: "date", label: "Ngày phiếu", type: "date", defaultValue: ACCOUNTING_TODAY },
+          { name: "date", label: "Ngày phiếu", type: "date", defaultValue: ACCOUNTING_TODAY, section: "Chứng từ & đối tượng" },
           {
             name: "category",
             label: "Loại chi",
             type: "select",
             options: ["Trả tiền nhà cung cấp", "Chi phí vận chuyển", "Lương văn phòng", "Chi phí khác"],
+            section: "Chứng từ & đối tượng",
           },
-          { name: "partner", label: "Người nhận", type: "select", options: [...suppliers.map((s) => s.name), "Vận tải Đông Dương", "Bảng lương khối văn phòng"] },
-          { name: "ref", label: "Chứng từ gốc" },
-          { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"] },
-          { name: "amount", label: "Số tiền (đ)" },
-          { name: "note", label: "Diễn giải", type: "textarea" },
+          { name: "partner", label: "Người nhận", type: "select", options: [...suppliers.map((s) => s.name), "Vận tải Đông Dương", "Bảng lương khối văn phòng"], section: "Chứng từ & đối tượng" },
+          { name: "ref", label: "Chứng từ gốc", placeholder: "VD: HĐM-2026-014 / PC", section: "Chứng từ & đối tượng" },
+          { name: "method", label: "Phương thức", type: "select", options: ["Chuyển khoản", "Tiền mặt"], section: "Số tiền & ghi chú" },
+          { name: "amount", label: "Số tiền", unit: "đ", placeholder: "VD: 8000000", section: "Số tiền & ghi chú" },
+          { name: "note", label: "Diễn giải", type: "textarea", section: "Số tiền & ghi chú" },
         ]}
         confirmLabel="Lập phiếu chi (demo)"
+        nextStep="Phiếu chi được ghi vào sổ quỹ và dòng tiền ra (demo)."
         variant="default"
       />
     </>
@@ -411,7 +430,8 @@ export function AccountingOverviewPage() {
           icon={<TrendingUp size={16} aria-hidden />}
           pill={`Biên gộp ${totals.margin}%`}
           tone="info"
-          hint={`${scopeLabel(mode, year)} · ${series.length} kỳ`}
+          hint={`${scopeLabel(mode, year)} · ${series.length} kỳ · bấm để xem doanh thu`}
+          onClick={() => go("#/ke-toan/doanh-thu")}
         />
         <AccKpi
           label="Lợi nhuận gộp"
@@ -420,7 +440,8 @@ export function AccountingOverviewPage() {
           icon={<Coins size={16} aria-hidden />}
           pill={`${totals.margin}% DT`}
           tone="info"
-          hint="Doanh thu − giá vốn"
+          hint="Doanh thu − giá vốn · bấm để xem báo cáo"
+          onClick={() => go("#/ke-toan/bao-cao")}
         />
         <AccKpi
           label="Lợi nhuận sau thuế"
@@ -429,7 +450,8 @@ export function AccountingOverviewPage() {
           icon={<BadgeDollarSign size={16} aria-hidden />}
           pill={`${totals.netMargin}% DT`}
           tone={totals.netProfit >= 0 ? "success" : "danger"}
-          hint="Sau thuế TNDN tạm tính 20%"
+          hint="Sau thuế TNDN tạm tính 20% · bấm để xem báo cáo"
+          onClick={() => go("#/ke-toan/bao-cao")}
         />
         <AccKpi
           label="Phải thu khách hàng"
@@ -438,7 +460,8 @@ export function AccountingOverviewPage() {
           icon={<HandCoins size={16} aria-hidden />}
           pill={arOverdueCount > 0 ? `${arOverdueCount} HĐ quá hạn` : "Trong hạn"}
           tone={arOverdueCount > 0 ? "danger" : "success"}
-          hint={`${arOpen.length} hóa đơn còn nợ`}
+          hint={`${arOpen.length} hóa đơn còn nợ · bấm để xem công nợ`}
+          onClick={() => go("#/ke-toan/cong-no")}
         />
         <AccKpi
           label="Phải trả nhà cung cấp"
@@ -447,7 +470,8 @@ export function AccountingOverviewPage() {
           icon={<Receipt size={16} aria-hidden />}
           pill={apOverdueCount > 0 ? `${apOverdueCount} HĐ quá hạn` : "Trong hạn"}
           tone={apOverdueCount > 0 ? "warning" : "success"}
-          hint={`${apOpen.length} hóa đơn còn nợ`}
+          hint={`${apOpen.length} hóa đơn còn nợ · bấm để xem công nợ`}
+          onClick={() => go("#/ke-toan/cong-no")}
         />
         <AccKpi
           label="Thuế GTGT đầu ra"
@@ -456,7 +480,8 @@ export function AccountingOverviewPage() {
           icon={<Landmark size={16} aria-hidden />}
           pill={`VAT ${Math.round(VAT_SALES * 100)}%`}
           tone="info"
-          hint={`Đầu vào ${shortVnd(inputVat)} · phải nộp ${shortVnd(Math.max(0, outputVat - inputVat))}`}
+          hint={`Đầu vào ${shortVnd(inputVat)} · phải nộp ${shortVnd(Math.max(0, outputVat - inputVat))} · bấm để xem báo cáo`}
+          onClick={() => go("#/ke-toan/bao-cao")}
         />
       </div>
 
@@ -1560,12 +1585,14 @@ export function AccountingReportPage() {
             title="Kết xuất báo cáo kế toán"
             desc="Xuất báo cáo kết quả kinh doanh và tổng hợp VAT theo kỳ đang chọn."
             fields={[
-              { name: "report", label: "Báo cáo", type: "select", options: ["Kết quả kinh doanh", "Tổng hợp VAT", "Công nợ phải thu / phải trả", "Sổ quỹ thu chi"] },
-              { name: "period", label: "Kỳ", type: "select", options: ["Tháng", "Quý", "Năm"] },
-              { name: "year", label: "Năm", type: "select", options: ACCOUNTING_YEARS },
-              { name: "format", label: "Định dạng", type: "select", options: ["Excel (CSV)", "PDF"] },
+              { name: "report", label: "Báo cáo", type: "select", options: ["Kết quả kinh doanh", "Tổng hợp VAT", "Công nợ phải thu / phải trả", "Sổ quỹ thu chi"], section: "Phạm vi báo cáo" },
+              { name: "period", label: "Kỳ", type: "select", options: ["Tháng", "Quý", "Năm"], section: "Phạm vi báo cáo" },
+              { name: "year", label: "Năm", type: "select", options: ACCOUNTING_YEARS, section: "Phạm vi báo cáo" },
+              { name: "format", label: "Định dạng", type: "select", options: ["Excel (CSV)", "PDF"], section: "Định dạng & ghi chú" },
             ]}
             confirmLabel="Kết xuất (demo)"
+            note="Bản kết xuất demo theo kỳ đang chọn; chưa tạo tệp từ backend."
+            nextStep="Tệp kết xuất sẽ theo mẫu báo cáo kế toán quản trị nội bộ (demo)."
             variant="default"
           />
         </div>
@@ -1579,7 +1606,8 @@ export function AccountingReportPage() {
           icon={<TrendingUp size={16} aria-hidden />}
           pill={`Biên gộp ${totals.margin}%`}
           tone="info"
-          hint={scopeLabel(mode, year)}
+          hint={`${scopeLabel(mode, year)} · bấm để xem doanh thu`}
+          onClick={() => go("#/ke-toan/doanh-thu")}
         />
         <AccKpi
           label="Tổng chi phí"
@@ -1588,7 +1616,8 @@ export function AccountingReportPage() {
           icon={<Receipt size={16} aria-hidden />}
           pill={`${pct(totals.expense, totals.revenue)}% DT`}
           tone="warning"
-          hint="Giá vốn + bán hàng + quản lý"
+          hint="Giá vốn + bán hàng + quản lý · bấm để xem chi phí"
+          onClick={() => go("#/ke-toan/chi-phi")}
         />
         <AccKpi
           label="Lợi nhuận sau thuế"
@@ -1606,7 +1635,7 @@ export function AccountingReportPage() {
           icon={<Landmark size={16} aria-hidden />}
           pill="Đầu ra − đầu vào"
           tone="info"
-          hint={`Đầu ra ${shortVnd(outputVat)} · vào ${shortVnd(inputVat)}`}
+          hint={`Đầu ra ${shortVnd(outputVat)} · vào ${shortVnd(inputVat)} · xem bảng VAT bên dưới`}
         />
       </div>
 

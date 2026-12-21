@@ -1,50 +1,49 @@
 "use client";
 
 import {
-  Box,
-  Boxes,
+  AlertTriangle,
   CalendarDays,
-  ChevronDown,
+  ChevronRight,
   ClipboardList,
   Factory,
-  FolderOpen,
   Gauge,
   Package,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Badge } from "./Badge";
-import { PlanActualBars, UtilizationHalf, UtilizationRing } from "./charts";
+import { PlanActualBars } from "./charts";
 import { SearchSelect } from "./SearchSelect";
 import { go } from "@/lib/hash";
-import { relatedMaterials } from "@/lib/relations";
 import {
   MACHINE_OEE,
   PRODUCTION_PLAN_ACTUAL,
   PRODUCTION_YEARS,
   STAGE_LABEL,
+  customerName,
+  designs,
+  defects,
   lots,
   machines,
-  materialSpec,
   materials,
   orders,
   productName,
-  products,
   qcRecords,
   workOrders,
 } from "@/lib/seed";
-import type { StageId } from "@/lib/types";
+import type { Order, StageId, Tone } from "@/lib/types";
 
 const STAGES: StageId[] = ["thoi", "chia-cuon", "in", "cat"];
-const OEE_COLORS = ["#2563eb", "#0d9488", "#d97706", "#7c3aed", "#dc2626"];
+const DATA_AS_OF = "21/12/2026";
 const TONE_BAR: Record<string, string> = {
-  info: "#2563eb",
-  warning: "#d97706",
-  success: "#16a34a",
-  danger: "#dc2626",
-  neutral: "#94a3b8",
+  info: "#1f5a8f",
+  warning: "#b45309",
+  success: "#15803d",
+  danger: "#c62828",
+  neutral: "#9aa1a9",
 };
 
 function pct(part: number, whole: number) {
@@ -62,10 +61,35 @@ function shortDue(value: string) {
   return `${day}/${month}/${year.slice(2)}`;
 }
 
+function isOverdueOrder(o: Order) {
+  return o.status !== "Đã giao" && (o.status === "Trễ hạn" || o.dueTone === "danger");
+}
+
+function dueLabel(o: Order) {
+  if (o.status === "Đã giao") return "Đã giao";
+  if (isOverdueOrder(o)) return "Quá hạn";
+  if (o.dueTone === "warning") return "Sắp đến hạn";
+  return "Còn hạn";
+}
+
+function dueTone(o: Order): Tone {
+  if (o.status === "Đã giao") return "success";
+  if (isOverdueOrder(o)) return "danger";
+  if (o.dueTone === "warning") return "warning";
+  return "neutral";
+}
+
+const ALERT_RANK: Record<string, number> = {
+  late: 0,
+  upcoming: 1,
+  sample: 2,
+  lowstock: 3,
+  qc: 4,
+};
+
 export function Dashboard() {
   const [stageFilter, setStageFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [bomProductId, setBomProductId] = useState(products[0]?.id ?? "");
   const [chartYear, setChartYear] = useState(PRODUCTION_YEARS[0]);
 
   const statusOptions = useMemo(
@@ -85,14 +109,103 @@ export function Dashboard() {
   const actualTotal = filteredWo.reduce((sum, w) => sum + w.actualKg, 0);
   const planRate = pct(actualTotal, planTotal);
   const running = filteredWo.filter((w) => w.status === "Đang thực hiện").length;
+  const waiting = filteredWo.filter((w) => w.status === "Chờ").length;
+  const qcWaiting = filteredWo.filter((w) => w.status === "Chờ QC").length;
+  const completed = filteredWo.filter((w) => w.status === "Hoàn thành").length;
 
-  const producing = orders.filter((o) => o.status === "Đang sản xuất").length;
-  const late = orders.filter((o) => o.status === "Trễ hạn").length;
-  const openOrders = orders.filter((o) => o.status !== "Đã giao").length;
+  const lateOrders = useMemo(() => orders.filter(isOverdueOrder), []);
+  const upcomingOrders = useMemo(
+    () => orders.filter((o) => o.status !== "Đã giao" && !isOverdueOrder(o) && o.dueTone === "warning"),
+    [],
+  );
+  const sampleOrders = useMemo(() => orders.filter((o) => o.status === "Chờ duyệt mẫu"), []);
+  const pendingDesigns = useMemo(() => designs.filter((d) => d.status === "Chờ khách hàng duyệt"), []);
 
-  const qcFail = qcRecords.filter((q) => q.resultTone === "danger").length;
+  const inventory = useMemo(
+    () =>
+      materials.map((m) => {
+        const rows = lots.filter((l) => l.sku === m.id && l.warehouse === "nvl");
+        const stock = rows.reduce((sum, l) => sum + l.qty, 0);
+        const low = stock < m.minStock || rows.some((l) => l.statusTone === "warning");
+        return { ...m, stock, lotCount: rows.length, low };
+      }),
+    [],
+  );
+  const lowStock = inventory.filter((m) => m.low);
+  const totalStock = inventory.reduce((sum, m) => sum + m.stock, 0);
+
+  const whTotals = useMemo(() => {
+    const sum = (wh: "nvl" | "btp" | "tp") =>
+      lots.filter((l) => l.warehouse === wh).reduce((s, l) => s + l.qty, 0);
+    return { nvl: sum("nvl"), btp: sum("btp"), tp: sum("tp") };
+  }, []);
+
   const qcPass = qcRecords.filter((q) => q.resultTone === "success").length;
+  const qcFail = qcRecords.filter((q) => q.resultTone === "danger").length;
+  const qcPending = qcRecords.filter((q) => q.resultTone === "warning").length;
   const qcRate = pct(qcPass, qcPass + qcFail);
+  const openDefects = defects.filter((d) => d.status === "Chờ xử lý").length;
+
+  const woByPo = useMemo(() => {
+    const map = new Map<string, typeof workOrders>();
+    workOrders.forEach((w) => {
+      const list = map.get(w.po) ?? [];
+      list.push(w);
+      map.set(w.po, list);
+    });
+    return map;
+  }, []);
+
+  const lateOrderIds = useMemo(() => new Set(lateOrders.map((o) => o.id)), [lateOrders]);
+
+  const attentionAll = useMemo(() => {
+    const rank = (o: Order) => {
+      if (isOverdueOrder(o)) return 0;
+      if (o.dueTone === "warning") return 1;
+      if (o.status === "Chờ duyệt mẫu") return 2;
+      return 3;
+    };
+    return orders
+      .filter((o) => o.status !== "Đã giao")
+      .map((o) => {
+        const wos = woByPo.get(o.id) ?? [];
+        const plan = wos.reduce((s, w) => s + w.planKg, 0) || o.qtyKg;
+        const actual = wos.reduce((s, w) => s + w.actualKg, 0);
+        return { order: o, plan, actual, progress: Math.min(100, pct(actual, plan)) };
+      })
+      .sort((a, b) => {
+        const diff = rank(a.order) - rank(b.order);
+        if (diff !== 0) return diff;
+        const dueDiff = a.order.due.localeCompare(b.order.due);
+        if (dueDiff !== 0) return dueDiff;
+        return a.order.id.localeCompare(b.order.id);
+      });
+  }, [woByPo]);
+  const attentionRows = attentionAll.slice(0, 8);
+
+  const bottleneckRows = useMemo(
+    () =>
+      STAGES.map((stage) => {
+        const rows = filteredWo.filter((w) => w.stage === stage);
+        const stageRunning = rows.filter((w) => w.status === "Đang thực hiện");
+        return {
+          stage,
+          running: stageRunning.length,
+          waiting: rows.filter((w) => w.status === "Chờ" || w.status === "Chờ QC").length,
+          late: rows.filter((w) => lateOrderIds.has(w.po)).length,
+          wipKg: stageRunning.reduce((s, w) => s + w.actualKg, 0),
+          planKg: rows.reduce((s, w) => s + w.planKg, 0),
+          actualKg: rows.reduce((s, w) => s + w.actualKg, 0),
+        };
+      }),
+    [filteredWo, lateOrderIds],
+  );
+
+  const oeeRows = useMemo(
+    () => machines.map((m) => ({ ...m, oee: MACHINE_OEE[m.id] ?? 0 })),
+    [],
+  );
+  const overallOee = Math.round(oeeRows.reduce((sum, m) => sum + m.oee, 0) / Math.max(1, oeeRows.length));
 
   const chartData = (PRODUCTION_PLAN_ACTUAL[chartYear] ?? []).map((d) => ({
     name: d.month,
@@ -100,36 +213,79 @@ export function Dashboard() {
     actual: d.actual,
   }));
 
-  const dueByPo = useMemo(() => new Map(orders.map((o) => [o.id, o.due])), []);
-  const tableWo = [...filteredWorkOrdersSort(filteredWo)].slice(0, 6);
+  const alerts = [
+    {
+      key: "late",
+      title: "Đơn hàng quá hạn",
+      count: lateOrders.length,
+      tone: "danger" as Tone,
+      severity: lateOrders.length > 0 ? "Khẩn" : "Ổn",
+      desc:
+        lateOrders.length > 0
+          ? `${lateOrders[0].id} · ${customerName(lateOrders[0].customerId)} · hạn ${shortDue(lateOrders[0].due)}`
+          : "Không có đơn quá hạn chưa giao",
+      href: "#/giao-hang",
+    },
+    {
+      key: "upcoming",
+      title: "Sắp đến hạn giao",
+      count: upcomingOrders.length,
+      tone: "warning" as Tone,
+      severity: upcomingOrders.length > 0 ? "Theo dõi" : "Ổn",
+      desc:
+        upcomingOrders.length > 0
+          ? `${upcomingOrders[0].id} · hạn ${shortDue(upcomingOrders[0].due)} · cần chốt tiến độ`
+          : "Không có đơn trong vùng sắp đến hạn",
+      href: "#/giao-hang",
+    },
+    {
+      key: "sample",
+      title: "Mẫu / thiết kế chờ duyệt",
+      count: sampleOrders.length,
+      tone: "warning" as Tone,
+      severity: sampleOrders.length > 0 ? "Chờ duyệt" : "Ổn",
+      desc: `${sampleOrders.length} đơn chờ duyệt mẫu · ${pendingDesigns.length} hồ sơ thiết kế chờ khách duyệt`,
+      href: "#/duyet-mau",
+    },
+    {
+      key: "lowstock",
+      title: "Nguyên vật liệu dưới ngưỡng",
+      count: lowStock.length,
+      tone: "warning" as Tone,
+      severity: lowStock.length > 0 ? "Cần nhập" : "Đủ tồn",
+      desc:
+        lowStock.length > 0
+          ? `${lowStock.slice(0, 3).map((m) => m.id).join(", ")}${lowStock.length > 3 ? "…" : ""} · tổng NVL ${num(totalStock)} kg`
+          : "Tồn NVL trên ngưỡng tối thiểu",
+      href: "#/kho/nvl",
+    },
+    {
+      key: "qc",
+      title: "QC không đạt & lỗi chờ xử lý",
+      count: qcFail + openDefects,
+      tone: qcFail + openDefects > 0 ? ("danger" as Tone) : ("success" as Tone),
+      severity: qcFail + openDefects > 0 ? "Cần xử lý" : "Ổn",
+      desc: `${qcFail} phiếu QC không đạt · ${openDefects} lỗi chờ xử lý · ${qcPending} phiếu chờ kiểm`,
+      href: "#/qc/xu-ly",
+    },
+  ]
+    .filter((a) => a.count > 0 || a.key === "late" || a.key === "lowstock" || a.key === "qc")
+    .sort((a, b) => ALERT_RANK[a.key] - ALERT_RANK[b.key]);
 
-  const inventory = materials.map((m) => {
-    const rows = lots.filter((l) => l.sku === m.id && l.warehouse === "nvl");
-    const stock = rows.reduce((sum, l) => sum + l.qty, 0);
-    const low = stock < m.minStock || rows.some((l) => l.statusTone === "warning");
-    return { ...m, stock, lotCount: rows.length, low };
-  });
-
-  const oeeRows = machines.map((m) => ({ ...m, oee: MACHINE_OEE[m.id] ?? 0 }));
-  const overallOee = Math.round(oeeRows.reduce((sum, m) => sum + m.oee, 0) / Math.max(1, oeeRows.length));
-  const ringMachines = oeeRows.slice(0, 4);
-  const topMachines = [...oeeRows].sort((a, b) => b.oee - a.oee).slice(0, 3);
-  const oeeColor = new Map(oeeRows.map((m, i) => [m.id, OEE_COLORS[i % OEE_COLORS.length]]));
-
-  const totalStock = inventory.reduce((sum, m) => sum + m.stock, 0);
-  const lowStockCount = inventory.filter((m) => m.low).length;
-
-  const bomProduct = products.find((p) => p.id === bomProductId) ?? products[0];
-  const bomMaterials = relatedMaterials(bomProduct);
+  const activeAlerts = alerts.filter((a) => a.count > 0).length;
 
   return (
-    <div className="dash">
+    <div className="dash ceo-dash">
       <div className="dash-head">
         <div>
-          <h2>Tổng quan nhà máy</h2>
-          <p>Sản lượng, lệnh sản xuất, hiệu suất máy và tồn kho nguyên liệu</p>
+          <h2>Tổng quan điều hành</h2>
+          <p>
+            Ưu tiên cảnh báo, đơn hàng cần xử lý, điểm nghẽn công đoạn, tồn kho & chất lượng · Dữ liệu minh họa chốt{" "}
+            {DATA_AS_OF}
+          </p>
         </div>
-        <div className="dash-filters">
+        <div className="dash-filters ceo-filters">
+          <span className="ceo-filter-label">Lọc lệnh SX</span>
           <div className="dash-pill">
             <SlidersHorizontal size={15} aria-hidden />
             <SearchSelect
@@ -156,374 +312,395 @@ export function Dashboard() {
         </div>
       </div>
 
-      <div className="dash-kpis">
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Sản lượng thực tế</span>
-            <i className="dash-kpi-icon">
-              <Factory size={16} aria-hidden />
-            </i>
+      <section className="dash-card ceo-alerts">
+        <header className="dash-card-head">
+          <div className="ceo-head-title">
+            <h3>
+              <AlertTriangle size={16} aria-hidden />
+              Cảnh báo vận hành
+            </h3>
+            <p>Chỉ tổng hợp từ dữ liệu hiện có · bấm vào từng cảnh báo để mở danh sách liên quan</p>
           </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{num(actualTotal)}</strong>
-            <span>kg</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className={planRate >= 100 ? "success" : "info"}>{planRate}% KH</em>
-            <span>Kế hoạch {num(planTotal)} kg</span>
-          </div>
-        </article>
-
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Lệnh đang chạy</span>
-            <i className="dash-kpi-icon">
-              <Wrench size={16} aria-hidden />
-            </i>
-          </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{running}</strong>
-            <span>lệnh</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className="info">{filteredWo.length} lệnh</em>
-            <span>Theo bộ lọc</span>
-          </div>
-        </article>
-
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Đơn hàng đang mở</span>
-            <i className="dash-kpi-icon">
-              <ClipboardList size={16} aria-hidden />
-            </i>
-          </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{openOrders}</strong>
-            <span>đơn</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className={late > 0 ? "danger" : "success"}>{late > 0 ? `${late} trễ hạn` : "Đúng hạn"}</em>
-            <span>{producing} đang sản xuất</span>
-          </div>
-        </article>
-
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Tỷ lệ QC đạt</span>
-            <i className="dash-kpi-icon">
-              <ShieldCheck size={16} aria-hidden />
-            </i>
-          </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{qcRate}</strong>
-            <span>%</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className={qcFail > 0 ? "warning" : "success"}>{qcFail > 0 ? `${qcFail} không đạt` : "Không lỗi"}</em>
-            <span>
-              {qcPass}/{qcPass + qcFail} phiếu đạt
-            </span>
-          </div>
-        </article>
-
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Tỷ lệ hoàn thành KH</span>
-            <i className="dash-kpi-icon">
-              <Gauge size={16} aria-hidden />
-            </i>
-          </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{planRate}</strong>
-            <span>%</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className={planRate >= 100 ? "success" : "info"}>{planRate >= 100 ? "Vượt kế hoạch" : "Bám kế hoạch"}</em>
-            <span>Sản lượng / kế hoạch</span>
-          </div>
-        </article>
-
-        <article className="dash-kpi">
-          <div className="dash-kpi-top">
-            <span>Tồn kho NVL</span>
-            <i className="dash-kpi-icon">
-              <Package size={16} aria-hidden />
-            </i>
-          </div>
-          <div className="dash-kpi-value">
-            <strong className="tabular">{num(totalStock)}</strong>
-            <span>kg</span>
-          </div>
-          <div className="dash-kpi-foot">
-            <em className={lowStockCount > 0 ? "warning" : "success"}>
-              {lowStockCount > 0 ? `${lowStockCount} mã sắp hết` : "Đủ tồn"}
-            </em>
-            <span>{inventory.length} mã NVL</span>
-          </div>
-        </article>
-      </div>
-
-      <div className="dash-grid dash-grid-a">
-        <section className="dash-card">
-          <header className="dash-card-head">
-            <div>
-              <h3>Kế hoạch sản xuất</h3>
-              <p>Sản lượng kế hoạch so với thực tế theo tháng (kg)</p>
-            </div>
-            <div className="dash-chart-tools">
-              <div className="dash-legend">
-                <span>
-                  <i style={{ background: "#e5e7eb" }} />
-                  Kế hoạch
-                </span>
-                <span>
-                  <i style={{ background: "var(--erp-primary)" }} />
-                  Thực tế
-                </span>
-              </div>
-              <div className="dash-year">
-                <CalendarDays size={13} aria-hidden />
-                <SearchSelect
-                  value={chartYear}
-                  ariaLabel="Năm kế hoạch"
-                  options={PRODUCTION_YEARS.map((y) => ({ value: y, label: `Năm ${y}` }))}
-                  onChange={setChartYear}
-                />
-              </div>
-            </div>
-          </header>
-          <PlanActualBars data={chartData} height={274} />
-        </section>
-
-        <section className="dash-card">
-          <header className="dash-card-head">
-            <div>
-              <h3>Định mức BOM</h3>
-              <p>Cấu trúc vật tư theo mặt hàng</p>
-            </div>
-            <button type="button" className="dash-btn" onClick={() => go("#/bom")}>
-              <Boxes size={14} aria-hidden />
-              Xem vật tư
+          <span className={`ceo-alert-summary${activeAlerts > 0 ? " has" : ""}`}>
+            {activeAlerts > 0 ? `${activeAlerts} nhóm cần xử lý` : "Không có cảnh báo"}
+          </span>
+        </header>
+        <div className="ceo-alert-grid">
+          {alerts.map((a) => (
+            <button
+              key={a.key}
+              type="button"
+              className={`ceo-alert ${a.tone}`}
+              onClick={() => go(a.href)}
+              aria-label={`${a.title}: ${a.count}. ${a.desc}`}
+            >
+              <span className="ceo-alert-count tabular">{a.count}</span>
+              <span className="ceo-alert-copy">
+                <b>{a.title}</b>
+                <small>{a.desc}</small>
+              </span>
+              <Badge tone={a.tone}>{a.severity}</Badge>
+              <ChevronRight size={15} aria-hidden className="ceo-alert-chev" />
             </button>
-          </header>
-          <div className="dash-bom-pick">
-            <span>Sản phẩm</span>
-            <SearchSelect
-              value={bomProductId}
-              ariaLabel="Mặt hàng BOM"
-              options={products.slice(0, 10).map((p) => ({ value: p.id, label: `${p.id} · ${p.name}` }))}
-              onChange={setBomProductId}
-            />
-          </div>
-          {bomProduct ? (
-            <div className="dash-table-wrap">
-              <table className="dash-table dash-bom-table">
-                <thead>
-                  <tr>
-                    <th>Mã</th>
-                    <th>Mô tả</th>
-                    <th>Định mức</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr className="dash-bom-root">
-                    <td className="tabular">
-                      <span className="dash-bom-tree" aria-hidden>
-                        <ChevronDown size={14} />
-                        <Package size={14} />
-                      </span>
-                      {bomProduct.id}
-                    </td>
-                    <td>{bomProduct.name}</td>
-                    <td className="tabular">1 {bomProduct.pack === "Kg" ? "kg" : "cuộn"}</td>
-                  </tr>
-                  <tr className="dash-bom-group">
-                    <td colSpan={3}>
-                      <span className="dash-bom-group-label">
-                        <ChevronDown size={14} aria-hidden />
-                        <FolderOpen size={14} aria-hidden />
-                        Nguyên vật liệu
-                        <em className="tabular">{bomMaterials.length}</em>
-                      </span>
-                    </td>
-                  </tr>
-                  {bomMaterials.map((m) => {
-                    const spec = materialSpec(m.id);
-                    return (
-                      <tr key={m.id} className="dash-bom-child">
-                        <td className="tabular">
-                          <span className="dash-bom-branch" aria-hidden>
-                            └
-                          </span>
-                          <Box size={12} className="dash-bom-ic" aria-hidden />
-                          {m.id}
-                        </td>
-                        <td>{m.name}</td>
-                        <td>
-                          <span className="tabular">{spec.norm}</span>
-                          <small>hụt {spec.waste}</small>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
-        </section>
-      </div>
+          ))}
+        </div>
+        <p className="ceo-footnote">
+          Chưa có dữ liệu hao hụt thực tế đủ chuẩn để cảnh báo tự động; không hiển thị cảnh báo ước lượng.
+        </p>
+      </section>
 
-      <div className="dash-grid dash-grid-b">
-        <section className="dash-card">
-          <header className="dash-card-head">
-            <div>
-              <h3>Lệnh sản xuất đang chạy</h3>
-              <p>Tiến độ thực tế trên kế hoạch</p>
-            </div>
-            <button type="button" className="dash-btn" onClick={() => go("#/lenh-san-xuat")}>
-              Xem tất cả
-            </button>
-          </header>
-          {tableWo.length === 0 ? (
-            <div className="dash-empty">Không có lệnh phù hợp bộ lọc.</div>
-          ) : (
-            <div className="dash-table-wrap">
-              <table className="dash-table">
-                <thead>
-                  <tr>
-                    <th>Mã lệnh</th>
-                    <th>Mặt hàng</th>
-                    <th>Trạng thái</th>
-                    <th>Tiến độ</th>
-                    <th>Hạn giao</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tableWo.map((w) => {
-                    const progress = Math.min(100, pct(w.actualKg, w.planKg));
-                    return (
-                      <tr key={w.id} onClick={() => go(`#/lenh-san-xuat/${w.id}`)}>
-                        <td className="tabular">{w.id}</td>
-                        <td>{productName(w.productId)}</td>
-                        <td>
-                          <Badge tone={w.statusTone}>{w.status}</Badge>
-                        </td>
-                        <td>
-                          <div className="dash-progress">
-                            <span className="dash-progress-track">
-                              <span
-                                style={{
-                                  width: `${progress}%`,
-                                  background: TONE_BAR[w.statusTone] ?? TONE_BAR.neutral,
-                                }}
-                              />
-                            </span>
-                            <b className="tabular">{progress}%</b>
-                          </div>
-                        </td>
-                        <td className="tabular">{shortDue(dueByPo.get(w.po) ?? "—")}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        <section className="dash-card">
-          <header className="dash-card-head">
-            <div>
-              <h3>Hiệu suất máy (OEE)</h3>
-              <p>Mức sử dụng thực tế của các máy chính</p>
-            </div>
-          </header>
-          <div className="dash-oee">
-            <div className="dash-oee-rings">
-              {ringMachines.map((m) => (
-                <div key={m.id} className="dash-oee-ring">
-                  <UtilizationRing value={m.oee} size={84} color={oeeColor.get(m.id)} />
-                  <span>{m.name}</span>
-                </div>
-              ))}
-            </div>
-            <div className="dash-oee-side">
-              <div className="dash-oee-overall">
-                <UtilizationHalf value={overallOee} />
-                <span>Tổng OEE</span>
-              </div>
-              <div className="dash-oee-bars">
-                {topMachines.map((m) => (
-                  <div key={m.id} className="dash-oee-bar">
-                    <div>
-                      <span>{m.name}</span>
-                      <b className="tabular">{m.oee}%</b>
-                    </div>
-                    <span className="dash-progress-track">
-                      <span style={{ width: `${m.oee}%`, background: oeeColor.get(m.id) }} />
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <section className="dash-card">
+      <section className="dash-card ceo-orders">
         <header className="dash-card-head">
           <div>
-            <h3>Tồn kho nguyên liệu</h3>
-            <p>Tồn kho NVL theo lô, phần đã giữ và ngưỡng tối thiểu</p>
+            <h3>
+              <ClipboardList size={16} aria-hidden />
+              Đơn hàng cần chú ý
+            </h3>
+            <p>
+              Ưu tiên quá hạn → sắp đến hạn → chờ duyệt mẫu → còn lại · hiển thị {attentionRows.length}/
+              {attentionAll.length} đơn đang mở · chưa có dữ liệu dự báo ngày hoàn thành
+            </p>
           </div>
-          <button type="button" className="dash-btn" onClick={() => go("#/kho/nvl")}>
-            Xem kho
+          <button type="button" className="dash-btn" onClick={() => go("#/don-hang")}>
+            Tất cả đơn hàng
           </button>
         </header>
         <div className="dash-table-wrap">
-          <table className="dash-table">
+          <table className="dash-table ceo-order-table">
             <thead>
               <tr>
-                <th>Mã NVL</th>
-                <th>Tên</th>
-                <th>Tồn kho</th>
-                <th>Đã giữ</th>
-                <th>Ngưỡng tối thiểu</th>
+                <th>PO</th>
+                <th>Khách hàng</th>
+                <th>Mặt hàng</th>
+                <th>Công đoạn hiện tại</th>
+                <th>Sản lượng / tiến độ</th>
+                <th>Hạn giao</th>
                 <th>Trạng thái</th>
               </tr>
             </thead>
             <tbody>
-              {inventory.map((m) => (
-                <tr key={m.id} onClick={() => go("#/kho/lo")}>
-                  <td className="tabular">{m.id}</td>
-                  <td>{m.name}</td>
+              {attentionRows.map(({ order: o, plan, actual, progress }) => (
+                <tr key={o.id} onClick={() => go(`#/don-hang/${o.id}`)}>
                   <td className="tabular">
-                    {num(m.stock)} {m.unit}
+                    <b>{o.id}</b>
                   </td>
-                  <td className="tabular">
-                    {num(m.reserved)} {m.unit}
-                  </td>
-                  <td className="tabular">
-                    {num(m.minStock)} {m.unit}
+                  <td>{customerName(o.customerId)}</td>
+                  <td>{productName(o.productId)}</td>
+                  <td>{o.stage}</td>
+                  <td>
+                    <div className="dash-progress">
+                      <span className="dash-progress-track">
+                        <span
+                          style={{
+                            width: `${progress}%`,
+                            background: TONE_BAR[dueTone(o)] ?? TONE_BAR.neutral,
+                          }}
+                        />
+                      </span>
+                      <b className="tabular">{progress}%</b>
+                    </div>
+                    <small className="ceo-cell-sub tabular">
+                      {num(actual)}/{num(plan)} kg
+                    </small>
                   </td>
                   <td>
-                    <Badge tone={m.low ? "warning" : "success"}>{m.low ? "Sắp hết" : "Đủ tồn"}</Badge>
+                    <span className="tabular">{shortDue(o.due)}</span>
+                    <small className="ceo-cell-sub">
+                      <Badge tone={dueTone(o)}>{dueLabel(o)}</Badge>
+                    </small>
+                  </td>
+                  <td>
+                    <Badge tone={o.statusTone}>{o.status}</Badge>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        {attentionAll.length > attentionRows.length ? (
+          <div className="ceo-more">
+            <span>Còn {attentionAll.length - attentionRows.length} đơn đang mở khác — ưu tiên theo hạn giao.</span>
+            <button type="button" className="dash-link" onClick={() => go("#/don-hang")}>
+              Xem danh sách đầy đủ
+            </button>
+          </div>
+        ) : null}
+      </section>
+
+      <div className="ceo-grid-2">
+        <section className="dash-card">
+          <header className="dash-card-head">
+            <div>
+              <h3>
+                <Factory size={16} aria-hidden />
+                Tổng quan sản xuất
+              </h3>
+              <p>Theo bộ lọc lệnh sản xuất ở trên · đơn vị kg</p>
+            </div>
+            <button type="button" className="dash-link" onClick={() => go("#/ke-hoach")}>
+              Kế hoạch sản xuất
+            </button>
+          </header>
+          <div className="ceo-metric-grid">
+            <button type="button" className="ceo-metric" onClick={() => go("#/tien-do")}>
+              <span className="ceo-metric-label">Sản lượng thực tế / kế hoạch</span>
+              <strong className="tabular">
+                {num(actualTotal)} <small>/ {num(planTotal)} kg</small>
+              </strong>
+              <div className="dash-progress">
+                <span className="dash-progress-track">
+                  <span
+                    style={{
+                      width: `${Math.min(100, planRate)}%`,
+                      background: planRate >= 100 ? TONE_BAR.success : TONE_BAR.info,
+                    }}
+                  />
+                </span>
+                <b className="tabular">{planRate}%</b>
+              </div>
+            </button>
+            <button type="button" className="ceo-metric" onClick={() => go("#/lenh-san-xuat")}>
+              <span className="ceo-metric-label">Lệnh đang chạy</span>
+              <strong className="tabular">{running}</strong>
+              <small>trên {filteredWo.length} lệnh theo bộ lọc</small>
+            </button>
+            <button type="button" className="ceo-metric" onClick={() => go("#/lenh-san-xuat")}>
+              <span className="ceo-metric-label">Lệnh chờ / chờ QC</span>
+              <strong className="tabular">
+                {waiting} <small>/ {qcWaiting}</small>
+              </strong>
+              <small>chờ lệnh và chờ kiểm QC</small>
+            </button>
+            <button type="button" className="ceo-metric" onClick={() => go("#/lenh-san-xuat")}>
+              <span className="ceo-metric-label">Lệnh hoàn thành</span>
+              <strong className="tabular">{completed}</strong>
+              <small>đã xong trong dữ liệu hiện có</small>
+            </button>
+          </div>
+        </section>
+
+        <section className="dash-card">
+          <header className="dash-card-head">
+            <div>
+              <h3>
+                <Gauge size={16} aria-hidden />
+                Điểm nghẽn theo công đoạn
+              </h3>
+              <p>Lệnh đang chạy, chờ, thuộc đơn quá hạn và sản lượng thực tế đang làm</p>
+            </div>
+          </header>
+          <div className="dash-table-wrap">
+            <table className="dash-table ceo-bottleneck">
+              <thead>
+                <tr>
+                  <th>Công đoạn</th>
+                  <th className="num">Đang chạy</th>
+                  <th className="num">Chờ / Chờ QC</th>
+                  <th className="num">Thuộc đơn quá hạn</th>
+                  <th className="num">SL thực tế (kg)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bottleneckRows.map((r) => (
+                  <tr key={r.stage} onClick={() => go(`#/san-xuat/${r.stage}`)}>
+                    <td>
+                      <b>{STAGE_LABEL[r.stage]}</b>
+                    </td>
+                    <td className="num tabular">{r.running}</td>
+                    <td className="num tabular">{r.waiting}</td>
+                    <td className="num tabular">
+                      {r.late > 0 ? <Badge tone="danger">{r.late}</Badge> : <span className="ceo-zero">0</span>}
+                    </td>
+                    <td className="num tabular">{num(r.actualKg)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="ceo-footnote">
+            SL thực tế = sản lượng lũy kế của lệnh đang thực hiện. Công đoạn In chỉ áp dụng khi đơn hàng yêu cầu in.
+          </p>
+        </section>
+      </div>
+
+      <div className="ceo-grid-2">
+        <section className="dash-card">
+          <header className="dash-card-head">
+            <div>
+              <h3>
+                <Package size={16} aria-hidden />
+                Tồn kho & chất lượng
+              </h3>
+              <p>NVL / BTP / TP và kết quả kiểm QC hiện có</p>
+            </div>
+            <button type="button" className="dash-link" onClick={() => go("#/bao-cao")}>
+              Báo cáo quản trị
+            </button>
+          </header>
+          <div className="ceo-inv-grid">
+            <div className="ceo-inv-col">
+              <div className="ceo-wh-row">
+                <button type="button" className="ceo-wh" onClick={() => go("#/kho/nvl")}>
+                  <span>Nguyên liệu (NVL)</span>
+                  <strong className="tabular">{num(whTotals.nvl)} kg</strong>
+                  <small>
+                    {lowStock.length > 0 ? `${lowStock.length} mã dưới ngưỡng` : "Đủ ngưỡng tối thiểu"}
+                  </small>
+                </button>
+                <button type="button" className="ceo-wh" onClick={() => go("#/kho/btp")}>
+                  <span>Bán thành phẩm (BTP)</span>
+                  <strong className="tabular">{num(whTotals.btp)} kg</strong>
+                  <small>chờ công đoạn sau</small>
+                </button>
+                <button type="button" className="ceo-wh" onClick={() => go("#/kho/tp")}>
+                  <span>Thành phẩm (TP)</span>
+                  <strong className="tabular">{num(whTotals.tp)} kg</strong>
+                  <small>đã QC / chờ QC</small>
+                </button>
+              </div>
+              {lowStock.length > 0 ? (
+                <ul className="ceo-low-list">
+                  {lowStock.slice(0, 4).map((m) => (
+                    <li key={m.id}>
+                      <Badge tone="warning">Dưới ngưỡng</Badge>
+                      <b>{m.id}</b>
+                      <span className="tabular">
+                        tồn {num(m.stock)} / tối thiểu {num(m.minStock)} {m.unit}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+            <div className="ceo-inv-col">
+              <div className="ceo-quality-grid">
+                <button type="button" className="ceo-metric" onClick={() => go("#/qc")}>
+                  <span className="ceo-metric-label">Tỷ lệ QC đạt (có kết quả)</span>
+                  <strong className="tabular">{qcRate}%</strong>
+                  <small>
+                    {qcPass} đạt / {qcFail} không đạt
+                  </small>
+                </button>
+                <button type="button" className="ceo-metric" onClick={() => go("#/qc")}>
+                  <span className="ceo-metric-label">Phiếu chờ kiểm</span>
+                  <strong className="tabular">{qcPending}</strong>
+                  <small>chưa có kết quả QC</small>
+                </button>
+                <button type="button" className="ceo-metric" onClick={() => go("#/qc/xu-ly")}>
+                  <span className="ceo-metric-label">Lỗi chờ xử lý</span>
+                  <strong className="tabular">{openDefects}</strong>
+                  <small>{defects.length} lỗi đang ghi nhận</small>
+                </button>
+              </div>
+              <div className="ceo-inline-links">
+                <button type="button" className="dash-link" onClick={() => go("#/kho/nvl")}>
+                  <ShieldAlert size={13} aria-hidden /> Kho NVL
+                </button>
+                <button type="button" className="dash-link" onClick={() => go("#/qc/xu-ly")}>
+                  <ShieldCheck size={13} aria-hidden /> Xử lý hàng lỗi
+                </button>
+                <button type="button" className="dash-link" onClick={() => go("#/kho/lo")}>
+                  <Package size={13} aria-hidden /> Truy xuất lô
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="dash-card">
+          <header className="dash-card-head">
+            <div>
+              <h3>
+                <Wrench size={16} aria-hidden />
+                Hiệu suất máy (OEE)
+              </h3>
+              <p>
+                Tổng OEE <b className="tabular">{overallOee}%</b> · {oeeRows.length} máy · OEE là số minh họa
+              </p>
+            </div>
+            <button type="button" className="dash-link" onClick={() => go("#/may")}>
+              Máy & thiết bị
+            </button>
+          </header>
+          <div className="dash-table-wrap">
+            <table className="dash-table ceo-oee-table">
+              <thead>
+                <tr>
+                  <th>Máy</th>
+                  <th>Công đoạn</th>
+                  <th>Trạng thái</th>
+                  <th>OEE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {oeeRows.map((m) => (
+                  <tr key={m.id} onClick={() => go("#/may")}>
+                    <td>
+                      <b>{m.name}</b>
+                      <small className="ceo-cell-sub tabular">{m.id}</small>
+                    </td>
+                    <td>{STAGE_LABEL[m.stage]}</td>
+                    <td>
+                      <Badge
+                        tone={
+                          m.status === "Đang chạy" ? "success" : m.status === "Chờ lệnh" ? "warning" : "neutral"
+                        }
+                      >
+                        {m.status}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="dash-progress">
+                        <span className="dash-progress-track">
+                          <span
+                            style={{
+                              width: `${m.oee}%`,
+                              background:
+                                m.oee >= 85 ? TONE_BAR.success : m.oee >= 75 ? TONE_BAR.warning : TONE_BAR.danger,
+                            }}
+                          />
+                        </span>
+                        <b className="tabular">{m.oee}%</b>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section className="dash-card ceo-history">
+        <header className="dash-card-head">
+          <div>
+            <h3>Xu hướng sản lượng theo tháng</h3>
+            <p>Kế hoạch so với thực tế năm {chartYear} (kg) · đặt cuối trang để không lấn át cảnh báo vận hành</p>
+          </div>
+          <div className="dash-chart-tools">
+            <div className="dash-legend">
+              <span>
+                <i style={{ background: "#c9ced4" }} />
+                Kế hoạch
+              </span>
+              <span>
+                <i style={{ background: "var(--erp-primary)" }} />
+                Thực tế
+              </span>
+            </div>
+            <div className="dash-year">
+              <CalendarDays size={13} aria-hidden />
+              <SearchSelect
+                value={chartYear}
+                ariaLabel="Năm kế hoạch"
+                options={PRODUCTION_YEARS.map((y) => ({ value: y, label: `Năm ${y}` }))}
+                onChange={setChartYear}
+              />
+            </div>
+          </div>
+        </header>
+        <PlanActualBars data={chartData} height={260} />
       </section>
     </div>
   );
-}
-
-function filteredWorkOrdersSort<T extends { status: string }>(rows: T[]) {
-  return [...rows].sort((a, b) => {
-    if (a.status === "Đang thực hiện" && b.status !== "Đang thực hiện") return -1;
-    if (a.status !== "Đang thực hiện" && b.status === "Đang thực hiện") return 1;
-    return 0;
-  });
 }

@@ -73,9 +73,14 @@ export function LoginPage({ onLogin }: { onLogin: (r: RoleId) => void }) {
               <input
                 id="login-account"
                 value={account}
-                onChange={(e) => setAccount(e.target.value)}
+                onChange={(e) => {
+                  setAccount(e.target.value);
+                  if (error) setError("");
+                }}
                 placeholder="ceo@daiaau.vn"
                 autoComplete="username"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "login-error" : undefined}
               />
             </div>
             <div className="field">
@@ -84,13 +89,18 @@ export function LoginPage({ onLogin }: { onLogin: (r: RoleId) => void }) {
                 id="login-password"
                 type="password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError("");
+                }}
                 placeholder="demo123"
                 autoComplete="current-password"
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "login-error" : undefined}
               />
             </div>
             {error ? (
-              <p className="login-error" role="alert">
+              <p className="login-error" id="login-error" role="alert">
                 {error}
               </p>
             ) : null}

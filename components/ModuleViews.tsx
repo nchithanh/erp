@@ -2,6 +2,7 @@
 
 import * as Tabs from "@radix-ui/react-tabs";
 import { Check, Minus } from "lucide-react";
+import { useState } from "react";
 import { ActionButton } from "./ActionDialog";
 import { Badge } from "./Badge";
 import { DataTable } from "./DataTable";
@@ -19,6 +20,7 @@ import {
 } from "@/lib/relations";
 import { ROLES } from "@/lib/roles";
 import {
+  MACHINE_OEE,
   STAGE_PERFORMANCE,
   STAGE_LABEL,
   auditLogs,
@@ -53,7 +55,7 @@ import {
   workflowForPo,
   workOrders,
 } from "@/lib/seed";
-import type { StageId } from "@/lib/types";
+import type { Lot, StageId, Tone } from "@/lib/types";
 
 function Head({
   title,
@@ -71,6 +73,39 @@ function Head({
 
 const STAGE_OPTIONS = ["Thổi", "Chia cuộn / Xếp", "In (nếu có)", "Cắt"];
 
+function fmtNum(n: number) {
+  return n.toLocaleString("vi-VN");
+}
+
+function fmtDate(iso: string) {
+  const [y, m, d] = iso.split("-");
+  return y && m && d ? `${d}/${m}/${y}` : iso;
+}
+
+function orderDueState(o: { status: string; dueTone: string }): { label: string; tone: Tone } {
+  if (o.status === "Đã giao") return { label: "Đã giao", tone: "success" };
+  if (o.status === "Trễ hạn" || o.dueTone === "danger") return { label: "Quá hạn", tone: "danger" };
+  if (o.dueTone === "warning") return { label: "Sắp đến hạn", tone: "warning" };
+  return { label: "Còn hạn", tone: "neutral" };
+}
+
+function orderCustomerName(po: string) {
+  const order = orders.find((o) => o.id === po);
+  return order ? customerName(order.customerId) : "—";
+}
+
+function materialLabel(sku: string) {
+  const mat = materials.find((m) => m.id === sku);
+  return mat ? `${mat.id} · ${mat.name}` : sku;
+}
+
+const TASK_LEVEL: Record<string, string> = {
+  danger: "Khẩn",
+  warning: "Ưu tiên",
+  info: "Theo dõi",
+  neutral: "Thường",
+};
+
 function CreateLsxAction() {
   return (
     <ActionButton
@@ -78,12 +113,13 @@ function CreateLsxAction() {
       title="Tạo lệnh sản xuất"
       desc="Lệnh theo PO và từng công đoạn. Sản lượng có thể chia nhỏ cuốn chiếu theo kế hoạch."
       fields={[
-        { name: "po", label: "PO", type: "select", options: [...new Set(workOrders.map((w) => w.po))] },
-        { name: "stage", label: "Công đoạn", type: "select", options: STAGE_OPTIONS },
-        { name: "machine", label: "Máy", type: "select", options: machines.map((m) => `${m.id} · ${m.name}`) },
-        { name: "planKg", label: "Sản lượng kế hoạch (kg)" },
-        { name: "shift", label: "Ca", type: "select", options: ["Ca 1", "Ca 2"] },
+        { name: "po", label: "PO", type: "select", section: "Lệnh & công đoạn", options: [...new Set(workOrders.map((w) => w.po))] },
+        { name: "stage", label: "Công đoạn", type: "select", section: "Lệnh & công đoạn", options: STAGE_OPTIONS },
+        { name: "machine", label: "Máy", type: "select", section: "Máy & sản lượng", options: machines.map((m) => `${m.id} · ${m.name}`) },
+        { name: "planKg", label: "Sản lượng kế hoạch", unit: "kg", section: "Máy & sản lượng", hint: "Có thể tách nhiều lệnh theo công đoạn cuốn chiếu." },
+        { name: "shift", label: "Ca", type: "select", section: "Máy & sản lượng", options: ["Ca 1", "Ca 2"] },
       ]}
+      nextStep="Lệnh xuất hiện theo PO/công đoạn; xưởng cập nhật sản lượng thực tế khi chạy."
     />
   );
 }
@@ -99,13 +135,20 @@ function CreateWarehouseMoveAction() {
           name: "type",
           label: "Loại phiếu",
           type: "select",
+          section: "Chứng từ & hàng hóa",
           options: ["Nhập NVL", "Xuất SX", "Chuyển BTP", "Nhập TP", "Trả hàng khách", "Phế phẩm / phế liệu"],
         },
-        { name: "sku", label: "Mã hàng / NVL" },
-        { name: "lot", label: "Mã lô" },
-        { name: "qty", label: "Số lượng" },
-        { name: "note", label: "Ghi chú", type: "textarea" },
+        { name: "sku", label: "Mã hàng / NVL", section: "Chứng từ & hàng hóa" },
+        { name: "lot", label: "Mã lô", section: "Chứng từ & hàng hóa" },
+        {
+          name: "qty",
+          label: "Số lượng",
+          section: "Số lượng & ghi chú",
+          hint: "Ghi rõ đơn vị theo chứng từ (kg / cuộn / cái).",
+        },
+        { name: "note", label: "Ghi chú", type: "textarea", section: "Số lượng & ghi chú" },
       ]}
+      nextStep="Phiếu cập nhật tồn theo lô; hàng khách trả về và phế phẩm tách riêng khỏi tồn dùng sản xuất."
     />
   );
 }
@@ -155,14 +198,32 @@ function TasksTable() {
   return (
     <DataTable
       rows={tasks as unknown as Record<string, unknown>[]}
-      searchKeys={["id", "title", "owner"]}
+      searchKeys={["id", "title", "owner", "due"]}
+      filters={[
+        {
+          key: "owner",
+          label: "Phụ trách",
+          options: [...new Set(tasks.map((t) => t.owner))],
+        },
+        {
+          key: "tone",
+          label: "Mức ưu tiên",
+          options: ["danger", "warning", "info", "neutral"].map((v) => ({ value: v, label: TASK_LEVEL[v] })),
+        },
+      ]}
       columns={[
         { key: "id", label: "Mã" },
         { key: "title", label: "Việc" },
         { key: "owner", label: "Phụ trách" },
         { key: "due", label: "Hạn" },
-        { key: "tone", label: "Mức", render: (r) => <Badge tone={r.tone as never}>{String(r.due)}</Badge> },
+        {
+          key: "tone",
+          label: "Mức",
+          render: (r) => <Badge tone={r.tone as Tone}>{TASK_LEVEL[String(r.tone)] ?? String(r.tone)}</Badge>,
+        },
       ]}
+      storageKey="tasks"
+      exportName="cong-viec"
       onRow={(r) => go(String(r.href))}
     />
   );
@@ -177,11 +238,17 @@ export function TasksPage() {
         actions={
           <ActionButton
             label="Giao việc mới"
+            nextStep="Việc hiển thị trên bảng công việc và có thể bấm để mở màn hình liên quan."
             fields={[
-              { name: "title", label: "Việc cần làm" },
-              { name: "owner", label: "Phụ trách" },
-              { name: "due", label: "Hạn" },
-              { name: "tone", label: "Mức", type: "select", options: ["info", "warning", "danger", "neutral"] },
+              { name: "title", label: "Việc cần làm", section: "Nội dung công việc" },
+              { name: "owner", label: "Phụ trách", section: "Nội dung công việc" },
+              { name: "due", label: "Hạn", section: "Phân loại", placeholder: "VD: Hôm nay, Ca 1, 22/12" },
+              { name: "tone", label: "Mức ưu tiên", type: "select", section: "Phân loại", options: [
+                { value: "danger", label: "Khẩn" },
+                { value: "warning", label: "Ưu tiên" },
+                { value: "info", label: "Theo dõi" },
+                { value: "neutral", label: "Thường" },
+              ] },
             ]}
           />
         }
@@ -220,14 +287,21 @@ export function CustomersPage() {
       />
       <DataTable
         rows={customers as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name", "city"]}
+        searchKeys={["id", "name", "city", "contact", "phone"]}
+        filters={[
+          { key: "group", label: "Nhóm khách", options: [...new Set(customers.map((c) => c.group))] },
+          { key: "city", label: "Khu vực", options: [...new Set(customers.map((c) => c.city))] },
+        ]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Tên" },
           { key: "group", label: "Nhóm" },
           { key: "contact", label: "Liên hệ" },
+          { key: "phone", label: "Điện thoại" },
           { key: "city", label: "Khu vực" },
         ]}
+        storageKey="customers"
+        exportName="khach-hang"
         onRow={(r) => go(`#/khach-hang/${r.id}`)}
       />
     </>
@@ -421,6 +495,7 @@ export function CustomerDetail({ id }: { id: string }) {
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
                   cols={["PO", "Mặt hàng", "SL kg", "Hạn giao", "Công đoạn", "Trạng thái"]}
+                  align={["left", "left", "right", "left", "left", "left"]}
                   rows={pos.map((o) => [
                     <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/don-hang/${o.id}`)}>
                       {o.id}
@@ -430,7 +505,7 @@ export function CustomerDetail({ id }: { id: string }) {
                       {o.qtyKg}
                     </span>,
                     <span key="due" className="tabular">
-                      {o.due}
+                      {fmtDate(o.due)}
                     </span>,
                     o.stage,
                     <Badge key="status" tone={o.statusTone}>
@@ -449,6 +524,7 @@ export function CustomerDetail({ id }: { id: string }) {
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
                   cols={["Số BG", "Mặt hàng", "Trạng thái", "Đơn giá"]}
+                  align={["left", "left", "left", "right"]}
                   rows={cQuotes.map((q) => [
                     <span key="id" className="tabular">
                       {q.id}
@@ -474,6 +550,7 @@ export function CustomerDetail({ id }: { id: string }) {
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
                   cols={["Mã CN", "PO", "Số tiền", "Trạng thái", "Phản hồi KH"]}
+                  align={["left", "left", "right", "left", "left"]}
                   rows={cDebts.map((d) => [
                     <span key="id" className="tabular">
                       {d.id}
@@ -528,47 +605,100 @@ export function CustomerDetail({ id }: { id: string }) {
 }
 
 export function OrdersPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const overdue = orders.filter((o) => orderDueState(o).label === "Quá hạn").length;
   return (
     <>
       <Head
         title="Hồ sơ đơn hàng"
-        desc="Nhiều mặt hàng / sample. Cảnh báo hạn: sắp đến, quá hạn, chưa đến."
+        desc="Nhiều mặt hàng / sample theo khảo sát. Bản demo lưu 1 mặt hàng trên mỗi PO — cần mở rộng mô hình dữ liệu cho đơn nhiều mặt hàng. Cảnh báo hạn: sắp đến, quá hạn, chưa đến."
         actions={
           <ActionButton
             label="Tạo đơn hàng"
             title="Tạo đơn hàng mới"
             fields={[
-              { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => `${c.id} · ${c.name}`) },
-              { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-              { name: "qty", label: "Sản lượng (kg)" },
-              { name: "due", label: "Hạn giao", type: "date" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "customer", label: "Khách hàng", type: "select", section: "Khách hàng & mặt hàng", options: customers.map((c) => `${c.id} · ${c.name}`) },
+              { name: "product", label: "Mặt hàng", type: "select", section: "Khách hàng & mặt hàng", options: products.map((p) => `${p.id} · ${p.name}`) },
+              { name: "qty", label: "Sản lượng", unit: "kg", section: "Giao hàng" },
+              { name: "due", label: "Hạn giao", type: "date", section: "Giao hàng" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Đơn mới đi qua Thiết kế (nếu có in/mẫu), Nhập liệu, Kế hoạch rồi mới vào xưởng."
             note="Đơn mới đi qua Thiết kế (nếu có in/mẫu), Nhập liệu, Kế hoạch rồi mới vào xưởng."
           />
         }
       />
       <KpiStrip
         items={[
-          { label: "Tổng PO", value: orders.length, onClick: () => go("#/don-hang") },
-          { label: "Đang sản xuất", value: orders.filter((o) => o.status === "Đang sản xuất").length },
-          { label: "Trễ hạn", value: orders.filter((o) => o.status === "Trễ hạn").length, tone: "danger" },
-          { label: "Đã giao", value: orders.filter((o) => o.status === "Đã giao").length, tone: "success" },
+          { label: "Tổng PO", value: orders.length, hint: "Bấm để bỏ lọc trạng thái", onClick: () => setPreset({ key: "status", value: "" }) },
+          {
+            label: "Đang sản xuất",
+            value: orders.filter((o) => o.status === "Đang sản xuất").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đang sản xuất" }),
+          },
+          {
+            label: "Trễ hạn",
+            value: overdue,
+            tone: "danger",
+            hint: "Bấm để lọc đơn quá hạn",
+            onClick: () => setPreset({ key: "dueTone", value: "danger" }),
+          },
+          {
+            label: "Đã giao",
+            value: orders.filter((o) => o.status === "Đã giao").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đã giao" }),
+          },
         ]}
       />
       <DataTable
         rows={orders as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "productId", "customerId"]}
-        filters={[{ key: "status", label: "Trạng thái", options: [...new Set(orders.map((o) => o.status))] }]}
+        searchKeys={["id", "productId", "customerId", "stage", "status", "due", "sales"]}
+        searchText={(r) =>
+          `${customerName(String(r.customerId))} ${productName(String(r.productId))} ${String(r.id)}`
+        }
+        presetFilter={preset}
+        filters={[
+          { key: "status", label: "Trạng thái", options: [...new Set(orders.map((o) => o.status))] },
+          {
+            key: "dueTone",
+            label: "Hạn giao",
+            options: [
+              { value: "danger", label: "Quá hạn" },
+              { value: "warning", label: "Sắp đến hạn" },
+              { value: "neutral", label: "Còn hạn" },
+              { value: "success", label: "Đã giao" },
+            ],
+          },
+          { key: "stage", label: "Công đoạn", options: [...new Set(orders.map((o) => o.stage))] },
+        ]}
         columns={[
           { key: "id", label: "PO" },
           { key: "customerId", label: "Khách", render: (r) => customerName(String(r.customerId)) },
           { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
-          { key: "qtyKg", label: "SL kg" },
-          { key: "due", label: "Hạn giao" },
+          { key: "qtyKg", label: "SL (kg)", align: "right" },
+          {
+            key: "due",
+            label: "Hạn giao",
+            render: (r) => {
+              const state = orderDueState({ status: String(r.status), dueTone: String(r.dueTone) });
+              return (
+                <>
+                  <span className="tabular">{fmtDate(String(r.due))}</span>
+                  <small className="ceo-cell-sub">
+                    <Badge tone={state.tone}>{state.label}</Badge>
+                  </small>
+                </>
+              );
+            },
+          },
           { key: "stage", label: "Công đoạn" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="orders"
+        exportName="don-hang"
         onRow={(r) => go(`#/don-hang/${r.id}`)}
       />
     </>
@@ -576,6 +706,8 @@ export function OrdersPage() {
 }
 
 export function QuotesPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const statuses = [...new Set(quotes.map((q) => q.status))];
   return (
     <>
       <Head
@@ -585,31 +717,63 @@ export function QuotesPage() {
           <ActionButton
             label="Tạo báo giá"
             fields={[
-              { name: "customer", label: "Khách hàng", type: "select", options: customers.map((c) => `${c.id} · ${c.name}`) },
-              { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-              { name: "qty", label: "Sản lượng dự kiến (kg)" },
-              { name: "valid", label: "Hiệu lực đến", type: "date" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "customer", label: "Khách hàng", type: "select", section: "Khách hàng & mặt hàng", options: customers.map((c) => `${c.id} · ${c.name}`) },
+              { name: "product", label: "Mặt hàng", type: "select", section: "Khách hàng & mặt hàng", options: products.map((p) => `${p.id} · ${p.name}`) },
+              { name: "qty", label: "Sản lượng dự kiến", unit: "kg", section: "Hiệu lực & ghi chú" },
+              { name: "valid", label: "Hiệu lực đến", type: "date", section: "Hiệu lực & ghi chú" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Hiệu lực & ghi chú" },
             ]}
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng báo giá",
+            value: quotes.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          ...statuses.slice(0, 3).map((status) => ({
+            label: status,
+            value: quotes.filter((q) => q.status === status).length,
+            tone: status.includes("Chờ") ? ("warning" as Tone) : ("success" as Tone),
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: status }),
+          })),
+        ]}
+      />
       <DataTable
         rows={quotes as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "customerId"]}
+        searchKeys={["id", "customerId", "productId", "status"]}
+        searchText={(r) => `${customerName(String(r.customerId))} ${productName(String(r.productId))}`}
+        presetFilter={preset}
+        filters={[{ key: "status", label: "Trạng thái", options: statuses }]}
         columns={[
           { key: "id", label: "Số BG" },
           { key: "customerId", label: "Khách", render: (r) => customerName(String(r.customerId)) },
           { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
-          { key: "price", label: "Đơn giá", render: (r) => `${formatVnd(productUnitPrice(String(r.productId)))}/kg` },
+          {
+            key: "price",
+            label: "Đơn giá",
+            align: "right",
+            render: (r) => `${formatVnd(productUnitPrice(String(r.productId)))}/kg`,
+          },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="quotes"
+        exportName="bao-gia"
       />
     </>
   );
 }
 
 export function DeliveryPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const overdueCount = orders.filter((o) => orderDueState(o).label === "Quá hạn").length;
+  const upcomingCount = orders.filter((o) => orderDueState(o).label === "Sắp đến hạn").length;
+  const normalCount = orders.filter((o) => orderDueState(o).label === "Còn hạn").length;
+  const deliveredCount = orders.filter((o) => o.status === "Đã giao").length;
   return (
     <>
       <Head
@@ -620,33 +784,93 @@ export function DeliveryPage() {
             label="Ghi nhận giao hàng"
             title="Ghi nhận giao hàng"
             fields={[
-              { name: "po", label: "PO", type: "select", options: orders.filter((o) => o.status !== "Đã giao").slice(0, 12).map((o) => o.id) },
-              { name: "date", label: "Ngày giao", type: "date" },
-              { name: "qty", label: "Số lượng giao (kg)" },
-              { name: "receiver", label: "Người nhận / xe" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "po", label: "PO", type: "select", section: "Đơn hàng & chuyến giao", options: orders.filter((o) => o.status !== "Đã giao").slice(0, 12).map((o) => o.id) },
+              { name: "date", label: "Ngày giao", type: "date", section: "Đơn hàng & chuyến giao" },
+              { name: "qty", label: "Số lượng giao", unit: "kg", section: "Đơn hàng & chuyến giao" },
+              { name: "receiver", label: "Người nhận / xe", section: "Đơn hàng & chuyến giao" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Ghi nhận trạng thái đơn sang Đã giao và cập nhật công nợ khi có backend."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Quá hạn",
+            value: overdueCount,
+            tone: "danger",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "dueTone", value: "danger" }),
+          },
+          {
+            label: "Sắp đến hạn",
+            value: upcomingCount,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "dueTone", value: "warning" }),
+          },
+          {
+            label: "Còn hạn",
+            value: normalCount,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "dueTone", value: "neutral" }),
+          },
+          {
+            label: "Đã giao",
+            value: deliveredCount,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đã giao" }),
+          },
+        ]}
+      />
       <DataTable
         rows={orders as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "customerId"]}
-        columns={[
-          { key: "id", label: "PO" },
-          { key: "customerId", label: "Khách", render: (r) => customerName(String(r.customerId)) },
-          { key: "due", label: "Hạn" },
+        searchKeys={["id", "customerId", "productId", "stage", "status", "due"]}
+        searchText={(r) =>
+          `${customerName(String(r.customerId))} ${productName(String(r.productId))} ${String(r.id)}`
+        }
+        presetFilter={preset}
+        filters={[
           {
             key: "dueTone",
             label: "Cảnh báo",
-            render: (r) => (
-              <Badge tone={r.dueTone as never}>
-                {r.dueTone === "danger" ? "Đã quá hạn" : r.dueTone === "warning" ? "Sắp đến hạn" : "Chưa đến hạn"}
-              </Badge>
-            ),
+            options: [
+              { value: "danger", label: "Đã quá hạn" },
+              { value: "warning", label: "Sắp đến hạn" },
+              { value: "neutral", label: "Chưa đến hạn" },
+              { value: "success", label: "Đã giao" },
+            ],
+          },
+          { key: "status", label: "Trạng thái", options: [...new Set(orders.map((o) => o.status))] },
+          { key: "stage", label: "Công đoạn", options: [...new Set(orders.map((o) => o.stage))] },
+        ]}
+        columns={[
+          { key: "id", label: "PO" },
+          { key: "customerId", label: "Khách", render: (r) => customerName(String(r.customerId)) },
+          { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
+          { key: "qtyKg", label: "SL (kg)", align: "right" },
+          {
+            key: "due",
+            label: "Hạn",
+            render: (r) => {
+              const state = orderDueState({ status: String(r.status), dueTone: String(r.dueTone) });
+              return (
+                <>
+                  <span className="tabular">{fmtDate(String(r.due))}</span>
+                  <small className="ceo-cell-sub">
+                    <Badge tone={state.tone}>{state.label}</Badge>
+                  </small>
+                </>
+              );
+            },
           },
           { key: "stage", label: "Đang ở" },
+          { key: "status", label: "TT đơn", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="delivery"
+        exportName="giao-hang"
         onRow={(r) => go(`#/don-hang/${r.id}`)}
       />
     </>
@@ -654,6 +878,10 @@ export function DeliveryPage() {
 }
 
 export function DebtsPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const debtStatuses = [...new Set(debts.map((d) => d.status))];
+  const totalDebtValue = debts.reduce((sum, d) => sum + Number(String(d.amount).replace(/\D/g, "")), 0);
+  const pendingStatus = debtStatuses.find((s) => s.startsWith("Chưa giao"));
   return (
     <>
       <Head
@@ -667,7 +895,7 @@ export function DebtsPage() {
               title="Ghi phản hồi khách hàng"
               fields={[
                 { name: "po", label: "PO", type: "select", options: debts.map((d) => d.po) },
-                { name: "feedback", label: "Nội dung phản hồi", type: "textarea" },
+                { name: "feedback", label: "Nội dung phản hồi", type: "textarea", required: true, placeholder: "VD: Khiếu nại kích thước, yêu cầu đổi lô…" },
               ]}
             />
             <ActionButton
@@ -675,26 +903,65 @@ export function DebtsPage() {
               title="Ghi nhận thanh toán (demo)"
               desc="Ghi nhận thanh toán theo PO; số tiền nhập theo giá trị công nợ còn lại."
               fields={[
-                { name: "po", label: "PO", type: "select", options: debts.map((d) => d.po) },
-                { name: "amount", label: "Số tiền", placeholder: "VD: 25.000.000" },
-                { name: "date", label: "Ngày thanh toán", type: "date" },
-                { name: "note", label: "Ghi chú", type: "textarea" },
+                { name: "po", label: "PO", type: "select", section: "Thanh toán", options: debts.map((d) => d.po) },
+                { name: "amount", label: "Số tiền", unit: "đ", section: "Thanh toán", placeholder: "VD: 25.000.000", hint: "Nhập theo đồng, có thể dùng dấu chấm phân cách." },
+                { name: "date", label: "Ngày thanh toán", type: "date", section: "Thanh toán" },
+                { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
               ]}
             />
           </>
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Dòng công nợ",
+            value: debts.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Tổng giá trị công nợ",
+            value: formatVnd(totalDebtValue),
+            hint: "Tổng theo dòng công nợ",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          ...(pendingStatus
+            ? [
+                {
+                  label: "Chưa giao / chưa xuất HĐ",
+                  value: debts.filter((d) => d.status === pendingStatus).length,
+                  tone: "warning" as Tone,
+                  hint: "Bấm để lọc bảng",
+                  onClick: () => setPreset({ key: "status", value: pendingStatus }),
+                },
+              ]
+            : []),
+          {
+            label: "Trong hạn",
+            value: debts.filter((d) => d.status === "Trong hạn").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Trong hạn" }),
+          },
+        ]}
+      />
       <DataTable
         rows={debts as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po"]}
+        searchKeys={["id", "po", "customerId", "amount", "status", "feedback"]}
+        searchText={(r) => customerName(String(r.customerId))}
+        presetFilter={preset}
+        filters={[{ key: "status", label: "Trạng thái", options: debtStatuses }]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "customerId", label: "Khách", render: (r) => customerName(String(r.customerId)) },
           { key: "po", label: "PO" },
-          { key: "amount", label: "Công nợ" },
+          { key: "amount", label: "Công nợ", align: "right" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
           { key: "feedback", label: "Phản hồi" },
         ]}
+        storageKey="debts"
+        exportName="cong-no"
         onRow={(r) => go(`#/don-hang/${r.po}`)}
       />
     </>
@@ -702,6 +969,7 @@ export function DebtsPage() {
 }
 
 export function DesignPage({ id }: { id?: string }) {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   if (id) {
     const d = designs.find((x) => x.id === id);
     if (!d) return <div className="empty">Không thấy hồ sơ {id}.</div>;
@@ -905,7 +1173,7 @@ export function DesignPage({ id }: { id?: string }) {
                     </div>
                     <div>
                       <dt>Hạn giao</dt>
-                      <dd className="tabular">{order.due}</dd>
+                      <dd className="tabular">{fmtDate(order.due)}</dd>
                     </div>
                     <div>
                       <dt>Công đoạn hiện tại</dt>
@@ -1098,26 +1366,71 @@ export function DesignPage({ id }: { id?: string }) {
           <ActionButton
             label="Tạo hồ sơ thiết kế"
             fields={[
-              { name: "po", label: "PO", type: "select", options: [...new Set(orders.map((o) => o.id))].slice(0, 16) },
-              { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-              { name: "version", label: "Phiên bản", defaultValue: "v1" },
-              { name: "doc", label: "Loại hồ sơ", type: "select", options: ["Mẫu thiết kế", "Biểu mẫu kỹ thuật", "Thông số trục in"] },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "po", label: "PO", type: "select", section: "Hồ sơ & PO", options: [...new Set(orders.map((o) => o.id))].slice(0, 16) },
+              { name: "product", label: "Mặt hàng", type: "select", section: "Hồ sơ & PO", options: products.map((p) => `${p.id} · ${p.name}`) },
+              { name: "version", label: "Phiên bản", defaultValue: "v1", section: "Phiên bản & tài liệu", hint: "Tăng dần khi sửa thiết kế, VD v1 → v2." },
+              { name: "doc", label: "Loại hồ sơ", type: "select", section: "Phiên bản & tài liệu", options: ["Mẫu thiết kế", "Biểu mẫu kỹ thuật", "Thông số trục in"] },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Hồ sơ ở trạng thái Tiếp nhận, gắn PO/mặt hàng và chờ khách duyệt mẫu."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng hồ sơ",
+            value: designs.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Chờ khách duyệt",
+            value: designs.filter((d) => d.status === "Chờ khách hàng duyệt").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ khách hàng duyệt" }),
+          },
+          {
+            label: "Cần chỉnh sửa",
+            value: designs.filter((d) => d.status === "Cần chỉnh sửa").length,
+            tone: "danger",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Cần chỉnh sửa" }),
+          },
+          {
+            label: "Đã duyệt",
+            value: designs.filter((d) => d.status === "Đã duyệt").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đã duyệt" }),
+          },
+        ]}
+      />
       <DataTable
         rows={designs as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po"]}
+        searchKeys={["id", "po", "productId", "status", "version"]}
+        searchText={(r) => `${orderCustomerName(String(r.po))} ${productName(String(r.productId))}`}
+        presetFilter={preset}
         filters={[{ key: "status", label: "Trạng thái", options: [...new Set(designs.map((d) => d.status))] }]}
         columns={[
           { key: "id", label: "Mã TK" },
-          { key: "po", label: "PO" },
+          {
+            key: "po",
+            label: "PO / Khách",
+            render: (r) => (
+              <>
+                <span className="tabular">{String(r.po)}</span>
+                <small className="ceo-cell-sub">{orderCustomerName(String(r.po))}</small>
+              </>
+            ),
+          },
           { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
           { key: "version", label: "Bản" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="designs"
+        exportName="thiet-ke"
         onRow={(r) => go(`#/thiet-ke/${r.id}`)}
       />
     </>
@@ -1125,6 +1438,7 @@ export function DesignPage({ id }: { id?: string }) {
 }
 
 export function SampleApprovePage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -1135,22 +1449,69 @@ export function SampleApprovePage() {
             label="Xác nhận duyệt mẫu"
             title="Ghi nhận kết quả duyệt mẫu"
             fields={[
-              { name: "po", label: "PO", type: "select", options: designs.map((d) => `${d.po} · ${d.id}`) },
-              { name: "result", label: "Kết quả", type: "select", options: ["Khách đồng ý", "Khách yêu cầu chỉnh sửa", "Chưa phản hồi"] },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "po", label: "PO", type: "select", section: "Hồ sơ & kết quả", options: designs.map((d) => ({ value: d.po, label: `${d.po} · ${d.id}` })) },
+              { name: "result", label: "Kết quả", type: "select", section: "Hồ sơ & kết quả", options: ["Khách đồng ý", "Khách yêu cầu chỉnh sửa", "Chưa phản hồi"] },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Kết quả duyệt mẫu chuyển sang Nhập liệu để chuẩn hóa thông số."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng hồ sơ mẫu",
+            value: designs.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Chờ khách duyệt",
+            value: designs.filter((d) => d.status === "Chờ khách hàng duyệt").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ khách hàng duyệt" }),
+          },
+          {
+            label: "Cần chỉnh sửa",
+            value: designs.filter((d) => d.status === "Cần chỉnh sửa").length,
+            tone: "danger",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Cần chỉnh sửa" }),
+          },
+          {
+            label: "Đã duyệt",
+            value: designs.filter((d) => d.status === "Đã duyệt").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đã duyệt" }),
+          },
+        ]}
+      />
       <DataTable
         rows={designs as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po"]}
+        searchKeys={["id", "po", "productId", "status", "version"]}
+        searchText={(r) => `${orderCustomerName(String(r.po))} ${productName(String(r.productId))}`}
+        presetFilter={preset}
         filters={[{ key: "status", label: "Trạng thái", options: [...new Set(designs.map((d) => d.status))] }]}
         columns={[
-          { key: "po", label: "PO" },
+          {
+            key: "po",
+            label: "PO / Khách",
+            render: (r) => (
+              <>
+                <span className="tabular">{String(r.po)}</span>
+                <small className="ceo-cell-sub">{orderCustomerName(String(r.po))}</small>
+              </>
+            ),
+          },
           { key: "id", label: "Hồ sơ" },
+          { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
+          { key: "version", label: "Bản" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="sample-approve"
+        exportName="duyet-mau"
         onRow={(r) => go(`#/thiet-ke/${r.id}`)}
       />
     </>
@@ -1158,6 +1519,8 @@ export function SampleApprovePage() {
 }
 
 export function DataEntryPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const entryStatuses = [...new Set(dataEntries.map((d) => d.status))];
   return (
     <>
       <Head
@@ -1179,28 +1542,67 @@ export function DataEntryPage() {
                 },
                 { name: "note", label: "Ghi chú", type: "textarea" },
               ]}
+              nextStep="Phiếu đủ thông tin chuyển sang Kế hoạch sản xuất; thiếu thông tin trả lại bộ phận."
             />
             <ActionButton
               label="Tạo phiếu nhập liệu"
               fields={[
-                { name: "po", label: "PO", type: "select", options: [...new Set(orders.map((o) => o.id))].slice(0, 16) },
-                { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-                { name: "spec", label: "Quy cách / thông số chuẩn hóa", type: "textarea" },
-                { name: "status", label: "Trạng thái", type: "select", options: ["Chờ thiết kế duyệt", "Đang nhập liệu", "Đủ thông tin"] },
+                { name: "po", label: "PO", type: "select", section: "Nguồn dữ liệu", options: [...new Set(orders.map((o) => o.id))].slice(0, 16), hint: "Kế thừa PO + thiết kế đã duyệt của cùng đơn." },
+                { name: "product", label: "Mặt hàng", type: "select", section: "Nguồn dữ liệu", options: products.map((p) => `${p.id} · ${p.name}`) },
+                { name: "spec", label: "Quy cách / thông số chuẩn hóa", type: "textarea", section: "Thông số chuẩn hóa", hint: "Ghi rõ kích thước, độ dày, màu, đơn vị để tránh nhập sai khi sản xuất." },
+                { name: "status", label: "Trạng thái", type: "select", section: "Thông số chuẩn hóa", options: ["Chờ thiết kế duyệt", "Đang nhập liệu", "Đủ thông tin"] },
               ]}
+              nextStep="Phiếu mới chờ xác nhận thông số trước khi chuyển kế hoạch."
             />
           </>
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng phiếu",
+            value: dataEntries.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          ...entryStatuses.map((status) => ({
+            label: status,
+            value: dataEntries.filter((d) => d.status === status).length,
+            tone: status.includes("Chờ") ? ("warning" as Tone) : ("success" as Tone),
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: status }),
+          })),
+          {
+            label: "PO có phiếu",
+            value: new Set(dataEntries.map((d) => d.po)).size,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+        ]}
+      />
       <DataTable
         rows={dataEntries as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po"]}
+        searchKeys={["id", "po", "productId", "status"]}
+        searchText={(r) => `${orderCustomerName(String(r.po))} ${productName(String(r.productId))}`}
+        presetFilter={preset}
+        filters={[{ key: "status", label: "Trạng thái", options: entryStatuses }]}
         columns={[
           { key: "id", label: "Phiếu" },
-          { key: "po", label: "PO" },
+          {
+            key: "po",
+            label: "PO / Khách",
+            render: (r) => (
+              <>
+                <span className="tabular">{String(r.po)}</span>
+                <small className="ceo-cell-sub">{orderCustomerName(String(r.po))}</small>
+              </>
+            ),
+          },
           { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="data-entries"
+        exportName="nhap-lieu"
         onRow={(r) => go(`#/don-hang/${r.po}`)}
       />
     </>
@@ -1208,6 +1610,7 @@ export function DataEntryPage() {
 }
 
 export function PurchasePage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -1219,42 +1622,86 @@ export function PurchasePage() {
               label="Tạo đơn mua"
               variant="default"
               fields={[
-                { name: "type", label: "Loại", type: "select", options: ["Theo PO", "Dự trữ"] },
-                { name: "po", label: "PO (nếu mua theo PO)", placeholder: "PO-1026" },
-                {
-                  name: "nvl",
-                  label: "Nguyên vật liệu",
-                  type: "select",
-                  options: materials.map((m) => `${m.id} · ${m.name}`),
-                },
-                { name: "qty", label: "Số lượng" },
-                { name: "supplier", label: "Nhà cung cấp", type: "select", options: suppliers.map((s) => s.name) },
+                { name: "type", label: "Loại", type: "select", section: "Loại mua & liên kết", options: ["Theo PO", "Dự trữ"] },
+                { name: "po", label: "PO (nếu mua theo PO)", section: "Loại mua & liên kết", placeholder: "PO-1026", optional: true, hint: "Bỏ trống nếu mua dự trữ." },
+                { name: "nvl", label: "Nguyên vật liệu", type: "select", section: "Nhu cầu", options: materials.map((m) => `${m.id} · ${m.name}`) },
+                { name: "qty", label: "Số lượng", unit: "kg", section: "Nhu cầu" },
+                { name: "supplier", label: "Nhà cung cấp", type: "select", section: "Nhà cung cấp", options: suppliers.map((s) => s.name) },
               ]}
+              nextStep="Đơn mua theo dõi trạng thái Chờ duyệt → Đã đặt NCC → Đã nhập; liên kết PO và tồn kho khi nhận hàng."
             />
             <ActionButton
               label="Tạo đề nghị mua"
               fields={[
-                { name: "type", label: "Loại", type: "select", options: ["Theo PO", "Dự trữ"] },
-                { name: "po", label: "PO / lệnh liên quan", placeholder: "PO-1026" },
-                { name: "nvl", label: "Nguyên vật liệu", type: "select", options: materials.map((m) => `${m.id} · ${m.name}`) },
-                { name: "qty", label: "Số lượng" },
-                { name: "reason", label: "Lý do", type: "textarea" },
+                { name: "type", label: "Loại", type: "select", section: "Loại mua & liên kết", options: ["Theo PO", "Dự trữ"] },
+                { name: "po", label: "PO / lệnh liên quan", section: "Loại mua & liên kết", placeholder: "PO-1026", optional: true },
+                { name: "nvl", label: "Nguyên vật liệu", type: "select", section: "Nhu cầu", options: materials.map((m) => `${m.id} · ${m.name}`) },
+                { name: "qty", label: "Số lượng", unit: "kg", section: "Nhu cầu" },
+                { name: "reason", label: "Lý do", type: "textarea", section: "Ghi chú" },
               ]}
+              nextStep="Đề nghị mua chờ duyệt để chuyển thành đơn mua hoặc bổ sung kế hoạch mua."
             />
           </>
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng yêu cầu / đơn mua",
+            value: purchases.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Theo PO",
+            value: purchases.filter((p) => p.type === "Theo PO").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "type", value: "Theo PO" }),
+          },
+          {
+            label: "Dự trữ",
+            value: purchases.filter((p) => p.type === "Dự trữ").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "type", value: "Dự trữ" }),
+          },
+          {
+            label: "Chờ duyệt",
+            value: purchases.filter((p) => p.status === "Chờ duyệt").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ duyệt" }),
+          },
+        ]}
+      />
       <DataTable
         rows={purchases as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "sku", "po"]}
+        searchKeys={["id", "type", "sku", "po", "status", "qty"]}
+        searchText={(r) => materialLabel(String(r.sku))}
+        presetFilter={preset}
+        filters={[
+          { key: "type", label: "Loại mua", options: [...new Set(purchases.map((p) => p.type))] },
+          { key: "status", label: "Trạng thái", options: [...new Set(purchases.map((p) => p.status))] },
+        ]}
         columns={[
           { key: "id", label: "Số" },
           { key: "type", label: "Loại" },
           { key: "po", label: "PO" },
-          { key: "sku", label: "NVL" },
-          { key: "qty", label: "SL" },
+          {
+            key: "sku",
+            label: "NVL",
+            render: (r) => (
+              <>
+                <span className="tabular">{String(r.sku)}</span>
+                <small className="ceo-cell-sub">{materialLabel(String(r.sku))}</small>
+              </>
+            ),
+          },
+          { key: "qty", label: "SL", align: "right" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey="purchases"
+        exportName="mua-hang"
+        onRow={(r) => go(r.po && r.po !== "—" ? `#/don-hang/${r.po}` : "#/kho/nvl")}
       />
     </>
   );
@@ -1272,27 +1719,107 @@ function ganttSpan(po: string, stage: StageId) {
   return { start, span: Math.max(1, end - start) };
 }
 
-function PlanTable() {
+function PlanTable({ presetFilter }: { presetFilter?: { key: string; value: string } | null }) {
   return (
     <DataTable
       rows={workOrders as unknown as Record<string, unknown>[]}
-      searchKeys={["id", "po"]}
-      filters={[{ key: "status", label: "Trạng thái", options: [...new Set(workOrders.map((w) => w.status))] }]}
+      searchKeys={["id", "po", "productId", "machine", "stage", "status", "shift"]}
+      searchText={(r) =>
+        `${orderCustomerName(String(r.po))} ${productName(String(r.productId))} ${machineName(String(r.machine))}`
+      }
+      presetFilter={presetFilter}
+      filters={[
+        { key: "status", label: "Trạng thái", options: [...new Set(workOrders.map((w) => w.status))] },
+        {
+          key: "stage",
+          label: "Công đoạn",
+          options: (Object.keys(STAGE_LABEL) as StageId[]).map((s) => ({ value: s, label: STAGE_LABEL[s] })),
+        },
+      ]}
       columns={[
         { key: "id", label: "LSX" },
         { key: "po", label: "PO" },
+        { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
         { key: "stage", label: "Công đoạn", render: (r) => STAGE_LABEL[r.stage as StageId] },
-        { key: "planKg", label: "KH kg" },
-        { key: "actualKg", label: "TT kg" },
+        { key: "planKg", label: "KH (kg)", align: "right" },
+        { key: "actualKg", label: "TT (kg)", align: "right" },
+        {
+          key: "progress",
+          label: "Tiến độ",
+          align: "right",
+          render: (r) => {
+            const plan = Number(r.planKg) || 0;
+            const actual = Number(r.actualKg) || 0;
+            const value = plan > 0 ? Math.min(100, Math.round((actual / plan) * 100)) : 0;
+            return (
+              <div className="dash-progress">
+                <span className="dash-progress-track">
+                  <span
+                    style={{
+                      width: `${value}%`,
+                      background: value >= 100 ? "#15803d" : value > 0 ? "var(--erp-primary)" : "#c9ced4",
+                    }}
+                  />
+                </span>
+                <b className="tabular">{value}%</b>
+              </div>
+            );
+          },
+        },
         { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
       ]}
+      storageKey="work-orders"
+      exportName="lenh-san-xuat"
       onRow={(r) => go(`#/lenh-san-xuat/${r.id}`)}
+    />
+  );
+}
+
+function WorkOrderKpis({ setPreset }: { setPreset: (p: { key: string; value: string }) => void }) {
+  return (
+    <KpiStrip
+      items={[
+        {
+          label: "Tổng lệnh",
+          value: workOrders.length,
+          hint: "Bấm để xem tất cả",
+          onClick: () => setPreset({ key: "status", value: "" }),
+        },
+        {
+          label: "Đang chạy",
+          value: workOrders.filter((w) => w.status === "Đang thực hiện").length,
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "status", value: "Đang thực hiện" }),
+        },
+        {
+          label: "Chờ lệnh",
+          value: workOrders.filter((w) => w.status === "Chờ").length,
+          tone: "warning",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "status", value: "Chờ" }),
+        },
+        {
+          label: "Chờ QC",
+          value: workOrders.filter((w) => w.status === "Chờ QC").length,
+          tone: "warning",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "status", value: "Chờ QC" }),
+        },
+        {
+          label: "Hoàn thành",
+          value: workOrders.filter((w) => w.status === "Hoàn thành").length,
+          tone: "success",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "status", value: "Hoàn thành" }),
+        },
+      ]}
     />
   );
 }
 
 export function PlanPage() {
   const preview = workOrders.slice(0, 8);
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -1305,23 +1832,17 @@ export function PlanPage() {
               variant="default"
               title="Điều chỉnh ưu tiên lệnh"
               fields={[
-                { name: "lsx", label: "Lệnh sản xuất", type: "select", options: workOrders.slice(0, 12).map((w) => w.id) },
-                { name: "priority", label: "Mức ưu tiên", type: "select", options: ["Bình thường", "Ưu tiên", "Gấp — theo PO trễ hạn"] },
-                { name: "reason", label: "Lý do", type: "textarea" },
+                { name: "lsx", label: "Lệnh sản xuất", type: "select", section: "Lệnh & mức ưu tiên", options: workOrders.slice(0, 12).map((w) => w.id) },
+                { name: "priority", label: "Mức ưu tiên", type: "select", section: "Lệnh & mức ưu tiên", options: ["Bình thường", "Ưu tiên", "Gấp — theo PO trễ hạn"] },
+                { name: "reason", label: "Lý do", type: "textarea", section: "Ghi chú" },
               ]}
+              nextStep="Mức ưu tiên dùng khi điều phối thứ tự lệnh theo công đoạn và hạn PO."
             />
             <CreateLsxAction />
           </>
         }
       />
-      <KpiStrip
-        items={[
-          { label: "Tổng lệnh", value: workOrders.length },
-          { label: "Đang chạy", value: workOrders.filter((w) => w.status === "Đang thực hiện").length },
-          { label: "Chờ", value: workOrders.filter((w) => w.status === "Chờ").length },
-          { label: "Hoàn thành", value: workOrders.filter((w) => w.status === "Hoàn thành").length, tone: "success" },
-        ]}
-      />
+      <WorkOrderKpis setPreset={setPreset} />
       <div className="panel vantus-card schedule-card">
         <div className="schedule-head">
           <div>
@@ -1364,13 +1885,17 @@ export function PlanPage() {
             );
           })}
         </div>
+        <p className="ceo-footnote" style={{ margin: "0 0.75rem 0.75rem" }}>
+          Mỗi lệnh gắn 1 PO và 1 công đoạn; bấm dòng/thanh lịch để mở chi tiết lệnh và quan hệ đơn hàng.
+        </p>
       </div>
-      <PlanTable />
+      <PlanTable presetFilter={preset} />
     </>
   );
 }
 
 export function WorkOrdersPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -1378,7 +1903,8 @@ export function WorkOrdersPage() {
         desc="Lệnh theo PO và công đoạn. Bấm dòng để xem chi tiết."
         actions={<CreateLsxAction />}
       />
-      <PlanTable />
+      <WorkOrderKpis setPreset={setPreset} />
+      <PlanTable presetFilter={preset} />
     </>
   );
 }
@@ -1689,7 +2215,7 @@ export function WorkOrderDetail({ id }: { id: string }) {
                       <div>
                         <dt>Hạn giao</dt>
                         <dd className="tabular">
-                          {order.due}{" "}
+                          {fmtDate(order.due)}{" "}
                           <Badge tone={order.dueTone}>
                             {order.dueTone === "danger" ? "Quá hạn" : order.dueTone === "warning" ? "Sắp đến hạn" : order.dueTone === "success" ? "Đã giao" : "Còn hạn"}
                           </Badge>
@@ -2121,6 +2647,7 @@ export function MaterialNeedPage() {
 }
 
 export function ProgressPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -2131,56 +2658,126 @@ export function ProgressPage() {
             label="Cập nhật sản lượng"
             title="Cập nhật sản lượng thực tế"
             fields={[
-              { name: "lsx", label: "Lệnh sản xuất", type: "select", options: workOrders.slice(0, 12).map((w) => w.id) },
-              { name: "actual", label: "Sản lượng thực tế (kg)" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "lsx", label: "Lệnh sản xuất", type: "select", section: "Lệnh & sản lượng", options: workOrders.slice(0, 12).map((w) => w.id) },
+              { name: "actual", label: "Sản lượng thực tế", unit: "kg", section: "Lệnh & sản lượng", hint: "Nhập theo kg; cân bằng sản lượng: Xuất SX = Đạt + Phế phẩm + Trả về + Hao hụt." },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Tiến độ lệnh cập nhật theo sản lượng thực tế cuốn chiếu từng công đoạn."
           />
         }
       />
-      <PlanTable />
+      <WorkOrderKpis setPreset={setPreset} />
+      <PlanTable presetFilter={preset} />
     </>
   );
 }
 
 export function StagePage({ stage }: { stage: StageId }) {
   const rows = workOrders.filter((w) => w.stage === stage);
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const stageMachineIds = [...new Set(rows.map((w) => w.machine))];
   return (
     <>
       <Head
         title={STAGE_LABEL[stage]}
-        desc="Lệnh thuộc công đoạn. In chỉ khi đơn yêu cầu."
+        desc={
+          stage === "in"
+            ? "Lệnh in chỉ áp dụng khi đơn hàng yêu cầu in — không bắt buộc với mọi đơn. Bấm dòng để xem lệnh chi tiết."
+            : "Lệnh thuộc công đoạn. Cập nhật sản lượng thực tế và theo dõi cân bằng đầu ra."
+        }
         actions={
           <ActionButton
             label="Cập nhật sản lượng"
             title={`Cập nhật sản lượng ${STAGE_LABEL[stage]}`}
             fields={[
-              { name: "lsx", label: "Lệnh sản xuất", type: "select", options: rows.map((w) => w.id) },
-              { name: "machine", label: "Máy", type: "select", options: machines.filter((m) => m.stage === stage).map((m) => m.id) },
-              { name: "actual", label: "Sản lượng thực tế (kg)" },
-              { name: "shift", label: "Ca", type: "select", options: ["Ca 1", "Ca 2"] },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "lsx", label: "Lệnh sản xuất", type: "select", section: "Lệnh & máy", options: rows.map((w) => w.id) },
+              { name: "machine", label: "Máy", type: "select", section: "Lệnh & máy", options: machines.filter((m) => m.stage === stage).map((m) => m.id) },
+              { name: "shift", label: "Ca", type: "select", section: "Lệnh & máy", options: ["Ca 1", "Ca 2"] },
+              { name: "actual", label: "Sản lượng thực tế (đạt)", unit: "kg", section: "Đầu ra & cân bằng", hint: "Cân bằng: Xuất SX = Đạt + Phế phẩm + Trả về + Hao hụt." },
+              { name: "scrap", label: "Phế phẩm", unit: "kg", section: "Đầu ra & cân bằng", defaultValue: "0" },
+              { name: "returned", label: "Trả về công đoạn trước", unit: "kg", section: "Đầu ra & cân bằng", defaultValue: "0" },
+              { name: "waste", label: "Hao hụt", unit: "kg", section: "Đầu ra & cân bằng", defaultValue: "0" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Sản lượng cập nhật vào lệnh; xưởng/QC đối chiếu cân bằng đầu ra trước khi chuyển công đoạn kế."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng lệnh",
+            value: rows.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Đang thực hiện",
+            value: rows.filter((w) => w.status === "Đang thực hiện").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đang thực hiện" }),
+          },
+          {
+            label: "Chờ lệnh",
+            value: rows.filter((w) => w.status === "Chờ").length,
+            tone: "neutral",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ" }),
+          },
+          {
+            label: "Chờ QC",
+            value: rows.filter((w) => w.status === "Chờ QC").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ QC" }),
+          },
+          {
+            label: "Hoàn thành",
+            value: rows.filter((w) => w.status === "Hoàn thành").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Hoàn thành" }),
+          },
+        ]}
+      />
       <DataTable
         rows={rows as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po"]}
+        searchKeys={["id", "po", "productId", "machine", "status", "shift"]}
+        searchText={(r) =>
+          `${orderCustomerName(String(r.po))} ${productName(String(r.productId))} ${machineName(String(r.machine))}`
+        }
+        presetFilter={preset}
+        filters={[
+          { key: "status", label: "Trạng thái", options: [...new Set(rows.map((w) => w.status))] },
+          {
+            key: "machine",
+            label: "Máy",
+            options: stageMachineIds.map((id) => ({ value: id, label: machineName(id) })),
+          },
+        ]}
         columns={[
           { key: "id", label: "LSX" },
           { key: "po", label: "PO" },
-          { key: "machine", label: "Máy" },
-          { key: "actualKg", label: "TT kg" },
+          { key: "productId", label: "Mặt hàng", render: (r) => productName(String(r.productId)) },
+          { key: "machine", label: "Máy", render: (r) => machineName(String(r.machine)) },
+          { key: "planKg", label: "KH (kg)", align: "right" },
+          { key: "actualKg", label: "TT (kg)", align: "right" },
+          { key: "shift", label: "Ca" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey={`stage-${stage}`}
+        exportName={`cong-doan-${stage}`}
         onRow={(r) => go(`#/lenh-san-xuat/${r.id}`)}
       />
+      <p className="ceo-footnote">
+        Cân bằng sản lượng: Xuất SX = Đạt + Phế phẩm + Trả về + Hao hụt. {stage === "in" ? "Công đoạn In chỉ áp dụng khi đơn hàng yêu cầu in." : "In chỉ áp dụng khi đơn hàng yêu cầu in."}
+      </p>
     </>
   );
 }
 
 export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" | "lo" }) {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   if (kind === "phieu") {
     return (
       <>
@@ -2189,27 +2786,76 @@ export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" |
           desc="BTP chuyển công đoạn kế vẫn ghi nhận chứng từ. Hàng khách trả về và phế phẩm / phế liệu tách riêng khỏi tồn dùng sản xuất."
           actions={<CreateWarehouseMoveAction />}
         />
+        <KpiStrip
+          items={[
+            {
+              label: "Tổng phiếu",
+              value: warehouseMoves.length,
+              hint: "Bấm để xem tất cả",
+              onClick: () => setPreset({ key: "type", value: "" }),
+            },
+            {
+              label: "Nhập NVL",
+              value: warehouseMoves.filter((m) => m.type === "Nhập NVL").length,
+              hint: "Bấm để lọc bảng",
+              onClick: () => setPreset({ key: "type", value: "Nhập NVL" }),
+            },
+            {
+              label: "Xuất sản xuất",
+              value: warehouseMoves.filter((m) => m.type === "Xuất SX").length,
+              hint: "Bấm để lọc bảng",
+              onClick: () => setPreset({ key: "type", value: "Xuất SX" }),
+            },
+            {
+              label: "Đang xử lý",
+              value: warehouseMoves.filter((m) => m.status === "Đang xử lý").length,
+              tone: "warning",
+              hint: "Bấm để lọc bảng",
+              onClick: () => setPreset({ key: "status", value: "Đang xử lý" }),
+            },
+          ]}
+        />
         <DataTable
           rows={warehouseMoves as unknown as Record<string, unknown>[]}
-          searchKeys={["id", "sku", "lot"]}
+          searchKeys={["id", "sku", "lot", "type", "status"]}
+          searchText={(r) => materialLabel(String(r.sku))}
+          presetFilter={preset}
+          filters={[
+            { key: "type", label: "Loại phiếu", options: [...new Set(warehouseMoves.map((m) => m.type))] },
+            { key: "status", label: "Trạng thái", options: [...new Set(warehouseMoves.map((m) => m.status))] },
+          ]}
           columns={[
             { key: "id", label: "Phiếu" },
             { key: "type", label: "Loại" },
-            { key: "sku", label: "Mã" },
+            {
+              key: "sku",
+              label: "Mã",
+              render: (r) => (
+                <>
+                  <span className="tabular">{String(r.sku)}</span>
+                  <small className="ceo-cell-sub">{materialLabel(String(r.sku))}</small>
+                </>
+              ),
+            },
             { key: "lot", label: "Lô" },
-            { key: "qty", label: "SL" },
+            { key: "qty", label: "SL", align: "right" },
             {
               key: "status",
               label: "TT",
               render: (r) => <Badge tone={r.status === "Hoàn thành" ? "success" : "info"}>{String(r.status)}</Badge>,
             },
           ]}
+          storageKey="warehouse-phieu"
+          exportName="phieu-kho"
         />
       </>
     );
   }
   const rows = kind === "lo" ? lots : lots.filter((l) => l.warehouse === kind);
   const title = kind === "nvl" ? "Kho nguyên liệu" : kind === "btp" ? "Kho bán thành phẩm" : kind === "tp" ? "Kho thành phẩm" : "Quản lý lô";
+  const totalQty = rows.reduce((s, l) => s + l.qty, 0);
+  const lowCount = rows.filter((l) => l.statusTone === "warning").length;
+  const qcPassCount = rows.filter((l) => l.status === "Đã QC đạt").length;
   return (
     <>
       <Head
@@ -2220,11 +2866,18 @@ export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" |
             <ActionButton
               label="Tạo lô mới"
               fields={[
-                { name: "sku", label: "Mã hàng / NVL" },
-                { name: "warehouse", label: "Kho", type: "select", options: ["nvl", "btp", "tp"] },
-                { name: "qty", label: "Số lượng" },
-                { name: "status", label: "Trạng thái", type: "select", options: ["Đạt nhập", "Chờ công đoạn sau", "Chờ QC", "Đã QC đạt"] },
+                { name: "sku", label: "Mã hàng / NVL", section: "Lô & kho" },
+                { name: "warehouse", label: "Kho", type: "select", section: "Lô & kho", options: ["nvl", "btp", "tp"] },
+                { name: "qty", label: "Số lượng", unit: "kg", section: "Số lượng & trạng thái" },
+                {
+                  name: "status",
+                  label: "Trạng thái",
+                  type: "select",
+                  section: "Số lượng & trạng thái",
+                  options: ["Đạt nhập", "Chờ công đoạn sau", "Chờ QC", "Đã QC đạt"],
+                },
               ]}
+              nextStep="Lô mới sẵn sàng cho nhập/xuất/chuyển kho và truy xuất theo PO."
             />
           ) : (
             <CreateWarehouseMoveAction />
@@ -2233,31 +2886,115 @@ export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" |
       />
       <KpiStrip
         items={[
-          { label: "Số lô", value: rows.length },
-          { label: "Tổng SL", value: `${rows.reduce((s, l) => s + l.qty, 0)} kg`, hint: "Minh họa" },
-          { label: "Cảnh báo", value: rows.filter((l) => l.statusTone === "warning").length, tone: "warning" },
-          { label: "Kho", value: kind === "lo" ? "Tất cả" : kind.toUpperCase() },
+          {
+            label: "Số lô",
+            value: rows.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Tổng SL",
+            value: `${fmtNum(totalQty)} kg`,
+            hint: "Tổng tồn theo lô",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Cảnh báo",
+            value: lowCount,
+            tone: "warning",
+            hint: "Bấm để lọc lô cảnh báo",
+            onClick: () => setPreset({ key: "statusTone", value: "warning" }),
+          },
+          {
+            label: "Đã QC đạt",
+            value: qcPassCount,
+            tone: "success",
+            hint: qcPassCount ? "Bấm để lọc bảng" : "Chưa có lô đạt QC",
+            onClick: () => setPreset({ key: "status", value: "Đã QC đạt" }),
+          },
         ]}
       />
       <DataTable
         rows={rows as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "sku"]}
-        filters={[{ key: "status", label: "Trạng thái", options: [...new Set(rows.map((l) => l.status))] }]}
+        searchKeys={["id", "sku", "status", "warehouse"]}
+        searchText={(r) => materialLabel(String(r.sku))}
+        presetFilter={preset}
+        filters={[
+          { key: "status", label: "Trạng thái", options: [...new Set(rows.map((l) => l.status))] },
+          ...(kind === "lo"
+            ? [
+                {
+                  key: "warehouse" as keyof Lot,
+                  label: "Kho",
+                  options: (Object.keys(WAREHOUSE_LABEL) as Lot["warehouse"][]).map((w) => ({
+                    value: w,
+                    label: WAREHOUSE_LABEL[w],
+                  })),
+                },
+              ]
+            : []),
+        ]}
         columns={[
           { key: "id", label: "Lô" },
-          { key: "sku", label: "Mã" },
-          { key: "warehouse", label: "Kho" },
-          { key: "qty", label: "SL" },
+          {
+            key: "sku",
+            label: "Mã",
+            render: (r) => (
+              <>
+                <span className="tabular">{String(r.sku)}</span>
+                <small className="ceo-cell-sub">{materialLabel(String(r.sku))}</small>
+              </>
+            ),
+          },
+          { key: "warehouse", label: "Kho", render: (r) => WAREHOUSE_LABEL[r.warehouse as Lot["warehouse"]] ?? String(r.warehouse) },
+          { key: "qty", label: "SL", align: "right" },
           { key: "unit", label: "ĐVT" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
+        storageKey={`warehouse-${kind}`}
+        exportName={`kho-${kind}`}
       />
     </>
   );
 }
 
 export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" }) {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const qcKpis = (
+    <KpiStrip
+      items={[
+        {
+          label: "Tổng phiếu",
+          value: qcRecords.length,
+          hint: "Bấm để xem tất cả",
+          onClick: () => setPreset({ key: "result", value: "" }),
+        },
+        {
+          label: "Đạt",
+          value: qcRecords.filter((q) => q.result === "Đạt").length,
+          tone: "success",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "result", value: "Đạt" }),
+        },
+        {
+          label: "Không đạt",
+          value: qcRecords.filter((q) => q.result === "Không đạt").length,
+          tone: "danger",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "result", value: "Không đạt" }),
+        },
+        {
+          label: "Chờ kiểm",
+          value: qcRecords.filter((q) => q.result === "Chờ kiểm").length,
+          tone: "warning",
+          hint: "Bấm để lọc bảng",
+          onClick: () => setPreset({ key: "result", value: "Chờ kiểm" }),
+        },
+      ]}
+    />
+  );
   if (view === "loi" || view === "xu-ly") {
+    const pendingDefects = defects.filter((d) => d.status === "Chờ xử lý").length;
     return (
       <>
         <Head
@@ -2269,39 +3006,109 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
                 label="Ghi nhận lỗi"
                 title="Ghi nhận lỗi sản xuất"
                 fields={[
-                  { name: "po", label: "PO", type: "select", options: [...new Set(workOrders.map((w) => w.po))].slice(0, 12) },
-                  { name: "stage", label: "Công đoạn", type: "select", options: STAGE_OPTIONS },
-                  { name: "desc", label: "Mô tả lỗi" },
-                  { name: "qty", label: "Sản lượng ảnh hưởng" },
-                  { name: "fix", label: "Hướng xử lý", type: "select", options: ["Kiểm lại", "Sửa chữa", "Tái chế", "Hạ cấp", "Tiêu hủy", "Trả về công đoạn trước"] },
+                  {
+                    name: "po",
+                    label: "PO",
+                    type: "select",
+                    section: "Liên kết & công đoạn",
+                    options: [...new Set(workOrders.map((w) => w.po))].slice(0, 12),
+                  },
+                  { name: "stage", label: "Công đoạn", type: "select", section: "Liên kết & công đoạn", options: STAGE_OPTIONS },
+                  { name: "desc", label: "Mô tả lỗi", section: "Mô tả & hướng xử lý" },
+                  { name: "qty", label: "Sản lượng ảnh hưởng", unit: "kg", section: "Mô tả & hướng xử lý" },
+                  {
+                    name: "fix",
+                    label: "Hướng xử lý",
+                    type: "select",
+                    section: "Mô tả & hướng xử lý",
+                    options: ["Kiểm lại", "Sửa chữa", "Tái chế", "Hạ cấp", "Tiêu hủy", "Trả về công đoạn trước"],
+                  },
                 ]}
+                nextStep="Lỗi gắn PO/công đoạn; QC tạo phương án xử lý và CEO duyệt ngoại lệ khi cần."
               />
             ) : (
               <ActionButton
                 label="Tạo phương án xử lý"
                 title="Tạo phương án xử lý hàng lỗi"
                 fields={[
-                  { name: "po", label: "PO", type: "select", options: defects.map((d) => d.po) },
-                  { name: "defect", label: "Mã lỗi", type: "select", options: defects.map((d) => `${d.id} · ${d.desc}`) },
-                  { name: "fix", label: "Hướng xử lý", type: "select", options: ["Kiểm lại", "Sửa chữa", "Tái chế", "Hạ cấp", "Tiêu hủy", "Trả hàng khách"] },
-                  { name: "approver", label: "Người duyệt", type: "select", options: ["CEO", "QC", "Quản trị"] },
-                  { name: "note", label: "Ghi chú", type: "textarea" },
+                  {
+                    name: "po",
+                    label: "PO",
+                    type: "select",
+                    section: "Lỗi & hướng xử lý",
+                    options: [...new Set(defects.map((d) => d.po))],
+                  },
+                  {
+                    name: "defect",
+                    label: "Mã lỗi",
+                    type: "select",
+                    section: "Lỗi & hướng xử lý",
+                    options: defects.map((d) => ({ value: d.id, label: `${d.id} · ${d.desc}` })),
+                  },
+                  {
+                    name: "fix",
+                    label: "Hướng xử lý",
+                    type: "select",
+                    section: "Lỗi & hướng xử lý",
+                    options: ["Kiểm lại", "Sửa chữa", "Tái chế", "Hạ cấp", "Tiêu hủy", "Trả hàng khách"],
+                  },
+                  {
+                    name: "approver",
+                    label: "Người duyệt",
+                    type: "select",
+                    section: "Phê duyệt & ghi chú",
+                    options: ["CEO", "QC", "Quản trị"],
+                  },
+                  { name: "note", label: "Ghi chú", type: "textarea", section: "Phê duyệt & ghi chú" },
                 ]}
+                nextStep="Phương án chờ duyệt theo thẩm quyền; kết quả xử lý cập nhật lại lô và PO."
               />
             )
           }
         />
+        <KpiStrip
+          items={[
+            {
+              label: "Tổng lỗi",
+              value: defects.length,
+              hint: "Bấm để xem tất cả",
+              onClick: () => setPreset({ key: "status", value: "" }),
+            },
+            {
+              label: "Chờ xử lý",
+              value: pendingDefects,
+              tone: "danger",
+              hint: "Bấm để lọc bảng",
+              onClick: () => setPreset({ key: "status", value: "Chờ xử lý" }),
+            },
+            {
+              label: "Theo dõi",
+              value: defects.filter((d) => d.status === "Theo dõi").length,
+              tone: "warning",
+              hint: "Bấm để lọc bảng",
+              onClick: () => setPreset({ key: "status", value: "Theo dõi" }),
+            },
+          ]}
+        />
         <DataTable
           rows={defects as unknown as Record<string, unknown>[]}
-          searchKeys={["id", "po"]}
+          searchKeys={["id", "po", "stage", "desc", "status"]}
+          searchText={(r) => orderCustomerName(String(r.po))}
+          presetFilter={preset}
+          filters={[
+            { key: "status", label: "Trạng thái", options: [...new Set(defects.map((d) => d.status))] },
+            { key: "stage", label: "Công đoạn", options: [...new Set(defects.map((d) => d.stage))] },
+          ]}
           columns={[
             { key: "id", label: "Mã" },
             { key: "po", label: "PO" },
             { key: "stage", label: "Công đoạn" },
             { key: "desc", label: "Mô tả" },
-            { key: "qty", label: "SL" },
+            { key: "qty", label: "SL", align: "right" },
             { key: "status", label: "TT", render: (r) => <Badge tone={r.tone as never}>{String(r.status)}</Badge> },
           ]}
+          storageKey={`qc-defects-${view}`}
+          exportName={view === "loi" ? "ghi-nhan-loi" : "xu-ly-hang-loi"}
           onRow={(r) => go(`#/don-hang/${r.po}`)}
         />
       </>
@@ -2319,24 +3126,53 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
               title="Xuất báo cáo truy xuất"
               confirmLabel="Tạo báo cáo (demo)"
               fields={[
-                { name: "po", label: "PO", type: "select", options: [...new Set(qcRecords.map((q) => q.po))].slice(0, 14) },
-                { name: "lot", label: "Lô", type: "select", options: [...new Set(qcRecords.map((q) => q.lot))].slice(0, 14) },
-                { name: "scope", label: "Phạm vi", type: "select", options: ["Từ PO", "Từ lô NVL", "Từ lô thành phẩm"] },
-                { name: "note", label: "Ghi chú", type: "textarea" },
+                {
+                  name: "po",
+                  label: "PO",
+                  type: "select",
+                  section: "Phạm vi truy xuất",
+                  options: [...new Set(qcRecords.map((q) => q.po))].slice(0, 14),
+                },
+                {
+                  name: "lot",
+                  label: "Lô",
+                  type: "select",
+                  section: "Phạm vi truy xuất",
+                  options: [...new Set(qcRecords.map((q) => q.lot))].slice(0, 14),
+                },
+                {
+                  name: "scope",
+                  label: "Phạm vi",
+                  type: "select",
+                  section: "Phạm vi truy xuất",
+                  options: ["Từ PO", "Từ lô NVL", "Từ lô thành phẩm"],
+                },
+                { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
               ]}
+              nextStep="Báo cáo gom toàn bộ phiếu QC liên quan PO/lô để xử lý lỗi và phản hồi khách."
             />
           }
         />
+        {qcKpis}
         <DataTable
           rows={qcRecords as unknown as Record<string, unknown>[]}
-          searchKeys={["id", "po", "lot"]}
+          searchKeys={["id", "po", "lot", "stage", "inspector", "result"]}
+          searchText={(r) => orderCustomerName(String(r.po))}
+          presetFilter={preset}
+          filters={[
+            { key: "result", label: "Kết quả", options: [...new Set(qcRecords.map((q) => q.result))] },
+            { key: "stage", label: "Điểm kiểm", options: [...new Set(qcRecords.map((q) => q.stage))] },
+          ]}
           columns={[
             { key: "id", label: "Phiếu QC" },
             { key: "po", label: "PO" },
             { key: "lot", label: "Lô" },
             { key: "stage", label: "Điểm kiểm" },
+            { key: "inspector", label: "Người kiểm" },
             { key: "result", label: "KQ", render: (r) => <Badge tone={r.resultTone as never}>{String(r.result)}</Badge> },
           ]}
+          storageKey="qc-trace"
+          exportName="truy-xuat-qc"
           onRow={(r) => go(`#/don-hang/${r.po}`)}
         />
       </>
@@ -2352,33 +3188,68 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
             label="Tạo phiếu kiểm QC"
             title="Tạo phiếu kiểm QC"
             fields={[
-              { name: "po", label: "PO", type: "select", options: [...new Set(orders.map((o) => o.id))].slice(0, 14) },
-              { name: "lot", label: "Lô / mã hàng", placeholder: "LO-TP-… hoặc —" },
+              {
+                name: "po",
+                label: "PO",
+                type: "select",
+                section: "Liên kết & điểm kiểm",
+                options: [...new Set(orders.map((o) => o.id))].slice(0, 14),
+              },
+              {
+                name: "lot",
+                label: "Lô / mã hàng",
+                placeholder: "LO-TP-… hoặc —",
+                section: "Liên kết & điểm kiểm",
+                hint: "Gắn lô NVL/BTP/TP liên quan nếu có để truy xuất.",
+              },
               {
                 name: "stage",
                 label: "Điểm kiểm",
                 type: "select",
+                section: "Liên kết & điểm kiểm",
                 options: ["NVL đầu vào", "Đầu cuộn / mẫu", "Chia cuộn / Xếp", "In (nếu có)", "BTP", "Thành phẩm"],
               },
-              { name: "mode", label: "Phương pháp", type: "select", options: ["Online", "Offline", "Theo lô / mẫu"] },
-              { name: "result", label: "Kết quả", type: "select", options: ["Đạt", "Không đạt", "Chờ kiểm"] },
-              { name: "inspector", label: "Người kiểm" },
+              {
+                name: "mode",
+                label: "Phương pháp",
+                type: "select",
+                section: "Phương pháp & kết quả",
+                options: ["Online", "Offline", "Theo lô / mẫu"],
+              },
+              {
+                name: "result",
+                label: "Kết quả",
+                type: "select",
+                section: "Phương pháp & kết quả",
+                options: ["Đạt", "Không đạt", "Chờ kiểm"],
+              },
+              { name: "inspector", label: "Người kiểm", section: "Phương pháp & kết quả", placeholder: "VD: QC Hoa" },
             ]}
             note="Tần suất kiểm do QC và nhà máy thống nhất theo từng công đoạn, không mặc định 100%."
+            nextStep="Phiếu QC liên kết PO/lô; kết quả Không đạt mở luồng ghi nhận lỗi và xử lý hàng lỗi."
           />
         }
       />
+      {qcKpis}
       <DataTable
         rows={qcRecords as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "po", "lot"]}
-        filters={[{ key: "result", label: "Kết quả", options: [...new Set(qcRecords.map((q) => q.result))] }]}
+        searchKeys={["id", "po", "lot", "stage", "inspector", "result"]}
+        searchText={(r) => orderCustomerName(String(r.po))}
+        presetFilter={preset}
+        filters={[
+          { key: "result", label: "Kết quả", options: [...new Set(qcRecords.map((q) => q.result))] },
+          { key: "stage", label: "Điểm kiểm", options: [...new Set(qcRecords.map((q) => q.stage))] },
+        ]}
         columns={[
           { key: "id", label: "Phiếu" },
           { key: "po", label: "PO" },
-          { key: "stage", label: "Công đoạn" },
+          { key: "lot", label: "Lô" },
+          { key: "stage", label: "Điểm kiểm" },
           { key: "inspector", label: "Người kiểm" },
           { key: "result", label: "KQ", render: (r) => <Badge tone={r.resultTone as never}>{String(r.result)}</Badge> },
         ]}
+        storageKey="qc-list"
+        exportName="kiem-qc"
         onRow={(r) => go(`#/don-hang/${r.po}`)}
       />
     </>
@@ -2386,6 +3257,7 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
 }
 
 export function ProductsPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -2395,41 +3267,75 @@ export function ProductsPage() {
           <ActionButton
             label="Thêm mặt hàng"
             fields={[
-              { name: "id", label: "Mã hàng" },
-              { name: "name", label: "Tên mặt hàng" },
-              { name: "group", label: "Nhóm", type: "select", options: ["Túi", "Màng"] },
-              { name: "material", label: "Chất liệu", type: "select", options: ["PE", "PP", "OPP", "HD"] },
-              { name: "size", label: "Quy cách", placeholder: "VD: 25 × 35 cm" },
-              { name: "thickness", label: "Độ dày", placeholder: "VD: 60 µm" },
-              { name: "color", label: "Màu", type: "select", options: ["Trong", "Trắng sữa", "Khác"] },
-              { name: "pack", label: "Đóng gói", type: "select", options: ["Kg", "Cuộn"] },
-              { name: "print", label: "Có in", type: "select", options: ["Có", "Không"] },
+              { name: "id", label: "Mã hàng", section: "Định danh & nhóm", placeholder: "VD: MH-PE-05" },
+              { name: "name", label: "Tên mặt hàng", section: "Định danh & nhóm" },
+              { name: "group", label: "Nhóm", type: "select", section: "Định danh & nhóm", options: ["Túi", "Màng"] },
+              { name: "material", label: "Chất liệu", type: "select", section: "Quy cách & đóng gói", options: ["PE", "PP", "OPP", "HD"] },
+              { name: "size", label: "Quy cách", section: "Quy cách & đóng gói", placeholder: "VD: 25 × 35 cm" },
+              { name: "thickness", label: "Độ dày", section: "Quy cách & đóng gói", placeholder: "VD: 60 µm" },
+              { name: "color", label: "Màu", type: "select", section: "Quy cách & đóng gói", options: ["Trong", "Trắng sữa", "Khác"] },
+              { name: "pack", label: "Đóng gói", type: "select", section: "Quy cách & đóng gói", options: ["Kg", "Cuộn"] },
+              { name: "print", label: "Có in", type: "select", section: "In ấn", options: ["Có", "Không"], hint: "Chọn Có nếu đơn/mặt hàng cần công đoạn In." },
             ]}
+            nextStep="Mặt hàng sẵn sàng để gắn BOM/định mức, thông số kỹ thuật và tạo đơn."
           />
         }
       />
       <KpiStrip
         items={[
-          { label: "Tổng mã", value: products.length },
-          { label: "Túi", value: products.filter((p) => p.group === "Túi").length },
-          { label: "Màng", value: products.filter((p) => p.group === "Màng").length },
-          { label: "Có in", value: products.filter((p) => p.print).length },
+          {
+            label: "Tổng mã",
+            value: products.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "group", value: "" }),
+          },
+          {
+            label: "Túi",
+            value: products.filter((p) => p.group === "Túi").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "group", value: "Túi" }),
+          },
+          {
+            label: "Màng",
+            value: products.filter((p) => p.group === "Màng").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "group", value: "Màng" }),
+          },
+          {
+            label: "Có in",
+            value: products.filter((p) => p.print).length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "print", value: "true" }),
+          },
         ]}
       />
       <DataTable
         rows={products as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name", "material"]}
+        searchKeys={["id", "name", "material", "size", "status"]}
+        presetFilter={preset}
         filters={[
           { key: "group", label: "Nhóm", options: [...new Set(products.map((p) => p.group))] },
           { key: "status", label: "Trạng thái", options: [...new Set(products.map((p) => p.status))] },
+          {
+            key: "print",
+            label: "In ấn",
+            options: [
+              { value: "true", label: "Có in" },
+              { value: "false", label: "Không in" },
+            ],
+          },
         ]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Tên" },
+          { key: "group", label: "Nhóm" },
           { key: "material", label: "Chất liệu" },
           { key: "size", label: "Quy cách" },
+          { key: "print", label: "Có in", align: "center", render: (r) => (r.print ? "Có" : "Không") },
           { key: "status", label: "TT" },
         ]}
+        storageKey="products"
+        exportName="mat-hang"
         onRow={(r) => go(`#/mat-hang/${r.id}`)}
       />
     </>
@@ -2437,64 +3343,169 @@ export function ProductsPage() {
 }
 
 export function MaterialsPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const rows = materials.map((m) => {
+    const stock = materialStock(m.id);
+    return { ...m, stock, lowStock: stock < m.minStock ? "Có" : "Không" };
+  });
+  const lowCount = rows.filter((r) => r.lowStock === "Có").length;
   return (
     <>
       <Head
         title="Nguyên vật liệu"
-        desc="PE, PP, OPP, HD và vật tư (mực in…)."
+        desc="PE, PP, OPP, HD và vật tư (mực in…). Tồn kho tính từ các lô NVL hiện có; hạn mức là số minh họa."
         actions={
           <ActionButton
             label="Thêm nguyên vật liệu"
             fields={[
-              { name: "id", label: "Mã NVL" },
-              { name: "name", label: "Tên NVL" },
-              { name: "group", label: "Nhóm", type: "select", options: ["Hạt nhựa", "Màng", "Vật tư"] },
-              { name: "unit", label: "ĐVT", type: "select", options: ["kg", "cuộn", "cái"] },
+              { name: "id", label: "Mã NVL", section: "Định danh NVL", placeholder: "VD: NVL-PET" },
+              { name: "name", label: "Tên NVL", section: "Định danh NVL" },
+              { name: "group", label: "Nhóm", type: "select", section: "Định danh NVL", options: ["Hạt nhựa", "Màng", "Vật tư"] },
+              { name: "unit", label: "ĐVT", type: "select", section: "Tồn & hạn mức", options: ["kg", "cuộn", "cái"] },
+              { name: "minStock", label: "Hạn mức tối thiểu", type: "text", section: "Tồn & hạn mức", placeholder: "VD: 500" },
             ]}
+            nextStep="NVL xuất hiện khi tạo phiếu nhập kho, đề nghị mua và định mức BOM."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng NVL",
+            value: rows.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "group", value: "" }),
+          },
+          {
+            label: "Hạt nhựa",
+            value: rows.filter((r) => r.group === "Hạt nhựa").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "group", value: "Hạt nhựa" }),
+          },
+          {
+            label: "Dưới hạn mức",
+            value: lowCount,
+            tone: lowCount > 0 ? "warning" : "success",
+            hint: lowCount ? "Bấm để lọc bảng" : "Không có NVL dưới hạn mức",
+            onClick: () => setPreset({ key: "lowStock", value: "Có" }),
+          },
+        ]}
+      />
       <DataTable
-        rows={materials as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name"]}
+        rows={rows as unknown as Record<string, unknown>[]}
+        searchKeys={["id", "name", "group", "unit"]}
+        presetFilter={preset}
+        filters={[
+          { key: "group", label: "Nhóm", options: [...new Set(rows.map((r) => r.group))] },
+          {
+            key: "lowStock",
+            label: "Hạn mức",
+            options: [
+              { value: "Có", label: "Dưới hạn mức" },
+              { value: "Không", label: "Đủ hạn mức" },
+            ],
+          },
+        ]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Tên" },
           { key: "group", label: "Nhóm" },
           { key: "unit", label: "ĐVT" },
+          { key: "stock", label: "Tồn (lô NVL)", align: "right" },
+          { key: "minStock", label: "Hạn mức tối thiểu", align: "right" },
+          { key: "reserved", label: "Đã giữ chỗ", align: "right" },
+          {
+            key: "lowStock",
+            label: "Trạng thái",
+            render: (r) =>
+              r.lowStock === "Có" ? (
+                <Badge tone="warning">Dưới hạn mức</Badge>
+              ) : (
+                <Badge tone="success">Đủ hạn mức</Badge>
+              ),
+          },
         ]}
+        storageKey="materials"
+        exportName="nguyen-vat-lieu"
+        emptyText="Chưa có nguyên vật liệu."
       />
     </>
   );
 }
 
 export function MachinesPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
+  const rows = machines.map((m) => ({ ...m, oee: MACHINE_OEE[m.id] ?? 0 }));
   return (
     <>
       <Head
         title="Máy móc"
-        desc="Danh sách máy theo công đoạn. Thông số vận hành cấu hình theo mặt hàng – công đoạn – máy."
+        desc="Danh sách máy theo công đoạn. Thông số vận hành cấu hình theo mặt hàng – công đoạn – máy. OEE là số minh họa từ seed."
         actions={
           <ActionButton
             label="Thêm máy"
             fields={[
-              { name: "id", label: "Mã máy" },
-              { name: "name", label: "Tên máy" },
-              { name: "stage", label: "Công đoạn", type: "select", options: STAGE_OPTIONS },
-              { name: "status", label: "Trạng thái", type: "select", options: ["Sẵn sàng", "Đang chạy", "Chờ lệnh", "Bảo trì"] },
+              { name: "id", label: "Mã máy", section: "Nhận diện máy", placeholder: "VD: MAY-THOI-03" },
+              { name: "name", label: "Tên máy", section: "Nhận diện máy", placeholder: "VD: Máy thổi số 03" },
+              { name: "stage", label: "Công đoạn", type: "select", section: "Công đoạn & trạng thái", options: STAGE_OPTIONS },
+              { name: "status", label: "Trạng thái", type: "select", section: "Công đoạn & trạng thái", options: ["Sẵn sàng", "Đang chạy", "Chờ lệnh", "Bảo trì"] },
             ]}
+            nextStep="Máy xuất hiện khi tạo lệnh sản xuất và cập nhật sản lượng theo công đoạn."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng máy",
+            value: rows.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Đang chạy",
+            value: rows.filter((r) => r.status === "Đang chạy").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đang chạy" }),
+          },
+          {
+            label: "Sẵn sàng",
+            value: rows.filter((r) => r.status === "Sẵn sàng").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Sẵn sàng" }),
+          },
+          {
+            label: "Chờ lệnh",
+            value: rows.filter((r) => r.status === "Chờ lệnh").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Chờ lệnh" }),
+          },
+        ]}
+      />
       <DataTable
-        rows={machines as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name"]}
+        rows={rows as unknown as Record<string, unknown>[]}
+        searchKeys={["id", "name", "stage", "status"]}
+        searchText={(r) => STAGE_LABEL[r.stage as StageId] ?? ""}
+        presetFilter={preset}
+        filters={[
+          { key: "status", label: "Trạng thái", options: [...new Set(rows.map((r) => r.status))] },
+          {
+            key: "stage",
+            label: "Công đoạn",
+            options: (Object.keys(STAGE_LABEL) as StageId[]).map((s) => ({ value: s, label: STAGE_LABEL[s] })),
+          },
+        ]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Tên" },
           { key: "stage", label: "Công đoạn", render: (r) => STAGE_LABEL[r.stage as StageId] },
-          { key: "status", label: "TT" },
+          { key: "status", label: "Trạng thái", render: (r) => <Badge tone={r.status === "Đang chạy" ? "success" : r.status === "Chờ lệnh" ? "warning" : "neutral"}>{String(r.status)}</Badge> },
+          { key: "oee", label: "OEE (minh họa)", align: "right", render: (r) => `${r.oee}%` },
         ]}
+        storageKey="machines"
+        exportName="may-moc"
       />
     </>
   );
@@ -2512,20 +3523,21 @@ export function SpecsPage() {
             title="Cấu hình thông số kỹ thuật"
             desc="Gắn thông số theo mặt hàng – công đoạn – máy."
             fields={[
-              { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-              { name: "stage", label: "Công đoạn", type: "select", options: STAGE_OPTIONS },
-              { name: "machine", label: "Máy", type: "select", options: machines.map((m) => m.id) },
-              { name: "thickness", label: "Độ dày chuẩn", placeholder: "VD: 60 µm" },
-              { name: "temp", label: "Nhiệt độ", placeholder: "VD: 190 °C" },
-              { name: "speed", label: "Tốc độ", placeholder: "VD: 45 m/phút" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "product", label: "Mặt hàng", type: "select", section: "Tổ hợp cấu hình", options: products.map((p) => `${p.id} · ${p.name}`) },
+              { name: "stage", label: "Công đoạn", type: "select", section: "Tổ hợp cấu hình", options: STAGE_OPTIONS },
+              { name: "machine", label: "Máy", type: "select", section: "Tổ hợp cấu hình", options: machines.map((m) => `${m.id} · ${m.name}`) },
+              { name: "thickness", label: "Độ dày chuẩn", section: "Thông số vận hành", placeholder: "VD: 60 µm" },
+              { name: "temp", label: "Nhiệt độ", section: "Thông số vận hành", placeholder: "VD: 190 °C" },
+              { name: "speed", label: "Tốc độ", section: "Thông số vận hành", placeholder: "VD: 45 m/phút" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
             note="Thông số vận hành lưu theo tổ hợp mặt hàng – công đoạn – máy."
+            nextStep="Tổ xưởng tra thông số theo tổ hợp khi chạy lệnh; kết quả thực tế ghi nhận theo lệnh."
           />
         }
       />
       <div className="panel">
-        <p className="note">Master Data → Production Configuration → Execution → Actual Result. Giá trị minh họa theo cấu hình mặt hàng.</p>
+        <p className="note">Dữ liệu gốc → Cấu hình sản xuất → Thực thi → Kết quả thực tế. Giá trị minh họa theo cấu hình mặt hàng.</p>
         <dl className="attr-grid">
           <div>
             <dt>Độ dày chuẩn</dt>
@@ -2546,6 +3558,7 @@ export function SpecsPage() {
 }
 
 export function BomPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -2555,24 +3568,51 @@ export function BomPage() {
           <ActionButton
             label="Cập nhật định mức"
             fields={[
-              { name: "product", label: "Mặt hàng", type: "select", options: products.map((p) => `${p.id} · ${p.name}`) },
-              { name: "material", label: "NVL chính", type: "select", options: materials.map((m) => `${m.id} · ${m.name}`) },
-              { name: "rate", label: "Định mức", placeholder: "VD: 1,05 kg/kg" },
-              { name: "waste", label: "Hao hụt (%)", placeholder: "VD: 2,5" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "product", label: "Mặt hàng", type: "select", section: "Mặt hàng & NVL", options: products.map((p) => `${p.id} · ${p.name}`) },
+              { name: "material", label: "NVL chính", type: "select", section: "Mặt hàng & NVL", options: materials.map((m) => `${m.id} · ${m.name}`) },
+              { name: "rate", label: "Định mức", section: "Định mức & hao hụt", placeholder: "VD: 1,05", hint: "kg NVL / kg thành phẩm." },
+              { name: "waste", label: "Hao hụt", unit: "%", section: "Định mức & hao hụt", placeholder: "VD: 2,5" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
+            nextStep="Định mức dùng cho nhu cầu NVL theo PO và đối chiếu hao hụt sản xuất."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng mặt hàng",
+            value: products.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "group", value: "" }),
+          },
+          {
+            label: "Túi",
+            value: products.filter((p) => p.group === "Túi").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "group", value: "Túi" }),
+          },
+          {
+            label: "Màng",
+            value: products.filter((p) => p.group === "Màng").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "group", value: "Màng" }),
+          },
+        ]}
+      />
       <DataTable
         rows={products as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name"]}
+        searchKeys={["id", "name", "material"]}
+        presetFilter={preset}
+        filters={[{ key: "group", label: "Nhóm", options: [...new Set(products.map((p) => p.group))] }]}
         columns={[
           { key: "id", label: "Mặt hàng" },
           { key: "material", label: "NVL chính" },
           { key: "name", label: "Tên" },
           { key: "status", label: "Định mức", render: (r) => `${materialSpec(String(r.material)).norm} · hao hụt ${materialSpec(String(r.material)).waste}` },
         ]}
+        storageKey="bom"
+        exportName="dinh-muc"
         onRow={(r) => go(`#/mat-hang/${r.id}`)}
       />
     </>
@@ -2580,6 +3620,7 @@ export function BomPage() {
 }
 
 export function SuppliersPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -2592,39 +3633,70 @@ export function SuppliersPage() {
               variant="default"
               title="Ghi nhận trả hàng nhà cung cấp"
               fields={[
-                { name: "supplier", label: "Nhà cung cấp", type: "select", options: suppliers.map((s) => s.name) },
-                { name: "item", label: "Hàng trả" },
-                { name: "qty", label: "Số lượng" },
-                { name: "reason", label: "Lý do", type: "textarea" },
+                { name: "supplier", label: "Nhà cung cấp", type: "select", section: "Nhà cung cấp & hàng trả", options: suppliers.map((s) => s.name) },
+                { name: "item", label: "Hàng trả", section: "Nhà cung cấp & hàng trả" },
+                { name: "qty", label: "Số lượng", section: "Số lượng & lý do", hint: "Ghi rõ đơn vị theo chứng từ." },
+                { name: "reason", label: "Lý do", type: "textarea", section: "Số lượng & lý do" },
               ]}
+              nextStep="Phiếu trả hàng liên kết NCC và lô nhập; tồn kho điều chỉnh khi NCC xác nhận."
             />
             <ActionButton
               label="Thêm nhà cung cấp"
               fields={[
-                { name: "id", label: "Mã NCC" },
-                { name: "name", label: "Tên nhà cung cấp" },
-                { name: "item", label: "Hàng cung cấp", placeholder: "PE, HD, PP…" },
-                { name: "status", label: "Trạng thái", type: "select", options: ["Đang giao dịch", "Tạm ngưng"] },
+                { name: "id", label: "Mã NCC", section: "Thông tin nhà cung cấp", placeholder: "VD: NCC-04" },
+                { name: "name", label: "Tên nhà cung cấp", section: "Thông tin nhà cung cấp" },
+                { name: "item", label: "Hàng cung cấp", section: "Thông tin nhà cung cấp", placeholder: "PE, HD, PP…" },
+                { name: "status", label: "Trạng thái", type: "select", section: "Thông tin nhà cung cấp", options: ["Đang giao dịch", "Tạm ngưng"] },
               ]}
+              nextStep="Nhà cung cấp sẵn sàng để chọn khi tạo đề nghị/đơn mua."
             />
           </>
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng NCC",
+            value: suppliers.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "status", value: "" }),
+          },
+          {
+            label: "Đang giao dịch",
+            value: suppliers.filter((s) => s.status === "Đang giao dịch").length,
+            tone: "success",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Đang giao dịch" }),
+          },
+          {
+            label: "Tạm ngưng",
+            value: suppliers.filter((s) => s.status === "Tạm ngưng").length,
+            tone: "warning",
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "status", value: "Tạm ngưng" }),
+          },
+        ]}
+      />
       <DataTable
         rows={suppliers as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name"]}
+        searchKeys={["id", "name", "item", "status"]}
+        presetFilter={preset}
+        filters={[{ key: "status", label: "Trạng thái", options: [...new Set(suppliers.map((s) => s.status))] }]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Tên" },
           { key: "item", label: "Hàng" },
           { key: "status", label: "TT", render: (r) => <Badge tone={r.status === "Đang giao dịch" ? "success" : "neutral"}>{String(r.status)}</Badge> },
         ]}
+        storageKey="suppliers"
+        exportName="nha-cung-cap"
       />
     </>
   );
 }
 
 export function StaffPage() {
+  const [preset, setPreset] = useState<{ key: string; value: string } | null>(null);
   return (
     <>
       <Head
@@ -2634,28 +3706,65 @@ export function StaffPage() {
           <ActionButton
             label="Thêm tài khoản"
             fields={[
-              { name: "name", label: "Họ tên" },
+              { name: "name", label: "Họ tên", section: "Thông tin nhân sự" },
               {
                 name: "dept",
                 label: "Bộ phận",
                 type: "select",
+                section: "Thông tin nhân sự",
                 options: ["Kinh doanh", "Thiết kế", "Nhập liệu", "Kế hoạch", "Xưởng Thổi", "Xưởng In", "QC", "Kho", "Mua hàng", "Quản trị"],
               },
-              { name: "role", label: "Vai trò", type: "select", options: ["Nhân viên", "Tổ trưởng", "Trưởng bộ phận"] },
-              { name: "account", label: "Tài khoản đăng nhập", placeholder: "ten@daiaau.vn" },
+              { name: "role", label: "Vai trò", type: "select", section: "Thông tin nhân sự", options: ["Nhân viên", "Tổ trưởng", "Trưởng bộ phận"] },
+              {
+                name: "account",
+                label: "Tài khoản đăng nhập",
+                section: "Tài khoản",
+                placeholder: "ten@daiaau.vn",
+                hint: "Phân quyền menu theo vai trò đăng nhập, không theo tài khoản riêng.",
+              },
             ]}
+            nextStep="Tài khoản đăng nhập theo bộ phận/vai trò; quản trị cấu hình quyền chi tiết khi cần."
           />
         }
       />
+      <KpiStrip
+        items={[
+          {
+            label: "Tổng nhân sự",
+            value: staff.length,
+            hint: "Bấm để xem tất cả",
+            onClick: () => setPreset({ key: "dept", value: "" }),
+          },
+          {
+            label: "Tổ trưởng",
+            value: staff.filter((s) => s.role === "Tổ trưởng").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "role", value: "Tổ trưởng" }),
+          },
+          {
+            label: "Trưởng bộ phận",
+            value: staff.filter((s) => s.role === "Trưởng bộ phận").length,
+            hint: "Bấm để lọc bảng",
+            onClick: () => setPreset({ key: "role", value: "Trưởng bộ phận" }),
+          },
+        ]}
+      />
       <DataTable
         rows={staff as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "name", "dept"]}
+        searchKeys={["id", "name", "dept", "role"]}
+        presetFilter={preset}
+        filters={[
+          { key: "dept", label: "Bộ phận", options: [...new Set(staff.map((s) => s.dept))] },
+          { key: "role", label: "Vai trò", options: [...new Set(staff.map((s) => s.role))] },
+        ]}
         columns={[
           { key: "id", label: "Mã" },
           { key: "name", label: "Họ tên" },
           { key: "dept", label: "Bộ phận" },
           { key: "role", label: "Vai trò" },
         ]}
+        storageKey="staff"
+        exportName="nhan-su"
       />
     </>
   );
@@ -2672,12 +3781,13 @@ export function AclPage() {
             label="Cập nhật phân quyền"
             title="Cập nhật phân quyền"
             fields={[
-              { name: "role", label: "Vai trò", type: "select", options: ROLES.map((r) => r.label) },
-              { name: "group", label: "Nhóm chức năng", type: "select", options: NAV.map((g) => g.label) },
-              { name: "action", label: "Quyền", type: "select", options: ["Xem", "Tạo / sửa", "Xóa", "Duyệt"] },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "role", label: "Vai trò", type: "select", section: "Phạm vi & quyền", options: ROLES.map((r) => r.label) },
+              { name: "group", label: "Nhóm chức năng", type: "select", section: "Phạm vi & quyền", options: NAV.map((g) => g.label) },
+              { name: "action", label: "Quyền", type: "select", section: "Phạm vi & quyền", options: ["Xem", "Tạo / sửa", "Xóa", "Duyệt"] },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
             note="Ma trận hiện lấy trực tiếp từ menu theo vai trò; quyền chi tiết theo thao tác."
+            nextStep="Thay đổi phân quyền cần quản trị xác nhận; ma trận bên dưới phản ánh menu theo vai trò."
           />
         }
       />
@@ -2732,10 +3842,11 @@ export function ApprovalPage() {
           <ActionButton
             label="Tạo yêu cầu duyệt"
             fields={[
-              { name: "type", label: "Loại yêu cầu", type: "select", options: ["Ngoại lệ QC", "Ưu tiên lệnh sản xuất", "Đề nghị mua", "Điều chỉnh kế hoạch"] },
-              { name: "ref", label: "PO / LSX / Phiếu liên quan" },
-              { name: "reason", label: "Lý do", type: "textarea" },
+              { name: "type", label: "Loại yêu cầu", type: "select", section: "Loại yêu cầu & chứng từ", options: ["Ngoại lệ QC", "Ưu tiên lệnh sản xuất", "Đề nghị mua", "Điều chỉnh kế hoạch"] },
+              { name: "ref", label: "PO / LSX / Phiếu liên quan", section: "Loại yêu cầu & chứng từ", placeholder: "VD: PO-1027" },
+              { name: "reason", label: "Lý do", type: "textarea", section: "Lý do" },
             ]}
+            nextStep="Yêu cầu vào danh sách công việc chờ người duyệt theo phân quyền."
           />
         }
       />
@@ -2757,22 +3868,29 @@ export function AuditPage() {
             title="Xuất nhật ký hệ thống"
             confirmLabel="Tạo bản xuất (demo)"
             fields={[
-              { name: "range", label: "Khoảng thời gian", type: "select", options: ["Hôm nay", "7 ngày", "Tháng này"] },
-              { name: "user", label: "Người dùng", type: "select", options: ["Tất cả", "Hà", "Hoa", "Hùng", "Minh"] },
-              { name: "action", label: "Hành động", type: "select", options: ["Tất cả", "Phát hành LSX", "Ghi QC", "Báo cáo sản lượng", "Nhập kho"] },
+              { name: "range", label: "Khoảng thời gian", type: "select", section: "Phạm vi xuất", options: ["Hôm nay", "7 ngày", "Tháng này"] },
+              { name: "user", label: "Người dùng", type: "select", section: "Phạm vi xuất", options: ["Tất cả", "Hà", "Hoa", "Hùng", "Minh"] },
+              { name: "action", label: "Hành động", type: "select", section: "Phạm vi xuất", options: ["Tất cả", "Phát hành LSX", "Ghi QC", "Báo cáo sản lượng", "Nhập kho"] },
             ]}
+            nextStep="Tệp xuất theo bộ lọc hiện tại; dùng cho đối soát thao tác trên chứng từ."
           />
         }
       />
       <DataTable
         rows={auditLogs as unknown as Record<string, unknown>[]}
-        searchKeys={["user", "action", "target"]}
+        searchKeys={["id", "time", "user", "action", "target"]}
+        filters={[
+          { key: "user", label: "Người dùng", options: [...new Set(auditLogs.map((a) => a.user))] },
+          { key: "action", label: "Thao tác", options: [...new Set(auditLogs.map((a) => a.action))] },
+        ]}
         columns={[
           { key: "time", label: "Thời điểm" },
           { key: "user", label: "Người" },
           { key: "action", label: "Thao tác" },
           { key: "target", label: "Đối tượng" },
         ]}
+        storageKey="audit"
+        exportName="nhat-ky"
       />
     </>
   );
@@ -2789,11 +3907,12 @@ export function ConfigPage() {
             label="Lưu cấu hình"
             title="Lưu cấu hình hệ thống"
             fields={[
-              { name: "poPrefix", label: "Tiền tố mã PO", placeholder: "PO-", defaultValue: "PO-" },
-              { name: "lotRule", label: "Quy tắc mã lô", placeholder: "VD: LO-{KHO}-{YYMMDD}-{STT}", defaultValue: "LO-{KHO}-{YYMMDD}-{STT}" },
-              { name: "backup", label: "Sao lưu", type: "select", options: ["Chưa cấu hình", "Đề xuất: hằng ngày", "Khác"], defaultValue: "Đề xuất: hằng ngày" },
-              { name: "note", label: "Ghi chú", type: "textarea" },
+              { name: "poPrefix", label: "Tiền tố mã PO", section: "Quy tắc mã hóa", placeholder: "PO-", defaultValue: "PO-" },
+              { name: "lotRule", label: "Quy tắc mã lô", section: "Quy tắc mã hóa", placeholder: "VD: LO-{KHO}-{YYMMDD}-{STT}", defaultValue: "LO-{KHO}-{YYMMDD}-{STT}", hint: "Giữ nguyên biến trong ngoặc nhọn để sinh mã tự động." },
+              { name: "backup", label: "Sao lưu", type: "select", section: "Sao lưu & ghi chú", options: ["Chưa cấu hình", "Đề xuất: hằng ngày", "Khác"], defaultValue: "Đề xuất: hằng ngày" },
+              { name: "note", label: "Ghi chú", type: "textarea", section: "Sao lưu & ghi chú" },
             ]}
+            nextStep="Quy tắc mã áp dụng cho chứng từ mới; mã đã phát hành giữ nguyên."
           />
         }
       />

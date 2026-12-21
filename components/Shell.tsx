@@ -203,13 +203,13 @@ export function Shell({
           </div>
         </div>
         <nav className="nav-scroll">
-          <div className="nav-label">MAIN</div>
+          <div className="nav-label">NGHIỆP VỤ</div>
           {mainGroups.map((g) =>
             g.id === "tong-quan" ? <div key={g.id}>{renderGroup(g, false)}</div> : <div key={g.id}>{renderGroup(g, true)}</div>,
           )}
           {other ? (
             <>
-              <div className="nav-label">OTHERS</div>
+              <div className="nav-label">HỆ THỐNG</div>
               {renderGroup(other, true)}
             </>
           ) : null}

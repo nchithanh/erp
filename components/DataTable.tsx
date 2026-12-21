@@ -22,14 +22,17 @@ import {
   type SortingState,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Check, ChevronsUpDown, Columns3, Download, Search, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { ConfirmDialog, EmptyState } from "./ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { SearchSelectOption } from "./SearchSelect";
 import { SearchSelect } from "./SearchSelect";
+import { ConfirmDialog, EmptyState } from "./ui";
 
 export type Column<T> = {
   key: string;
   label: string;
   render?: (row: T) => React.ReactNode;
+  align?: "left" | "center" | "right";
+  defaultHidden?: boolean;
 };
 
 const PAGE_SIZES = [10, 20, 30, 40, 50] as const;
@@ -56,33 +59,135 @@ export function DataTable<T extends Record<string, unknown>>({
   searchKeys,
   onRow,
   filters,
+  searchText,
+  storageKey,
+  exportName = "erp-daiaau-bang",
+  searchPlaceholder = "Tìm mã, tên, PO, lô…",
+  emptyText,
+  presetFilter,
 }: {
   rows: T[];
   columns: Column<T>[];
   searchKeys: (keyof T)[];
   onRow?: (row: T) => void;
-  filters?: { key: keyof T; label: string; options: string[] }[];
+  filters?: { key: keyof T; label: string; options: (string | SearchSelectOption)[] }[];
+  searchText?: (row: T) => string;
+  storageKey?: string;
+  exportName?: string;
+  searchPlaceholder?: string;
+  emptyText?: string;
+  presetFilter?: { key: string; value: string } | null;
 }) {
+  const filterKeys = useMemo(() => {
+    const keys = (filters ?? []).map((f) => String(f.key));
+    if (presetFilter?.value) keys.push(String(presetFilter.key));
+    return [...new Set(keys)];
+  }, [filters, presetFilter]);
+  const columnKeySet = useMemo(() => new Set(columns.map((c) => c.key)), [columns]);
+  const missingFilterKeys = useMemo(
+    () => filterKeys.filter((key) => !columnKeySet.has(key)),
+    [filterKeys, columnKeySet],
+  );
+  const missingFilterSignature = missingFilterKeys.join("|");
   const [q, setQ] = useState("");
   const [sorting, setSorting] = useState<SortingState>([]);
-  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({});
+  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>(() => ({
+    ...Object.fromEntries(columns.filter((c) => c.defaultHidden).map((c) => [c.key, false])),
+    ...Object.fromEntries(missingFilterKeys.map((k) => [k, false])),
+  }));
+
+  useEffect(() => {
+    if (!missingFilterKeys.length) return;
+    setColumnVisibility((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const key of missingFilterKeys) {
+        if (next[key] !== false) {
+          next[key] = false;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missingFilterSignature]);
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 20 });
   const [importOpen, setImportOpen] = useState(false);
+  const [hydrated, setHydrated] = useState(false);
+  const hydratedRef = useRef(false);
 
-  const tableColumns = useMemo<ColumnDef<typeof features, T>[]>(
-    () =>
-      columns.map((c) => ({
-        id: c.key,
-        accessorFn: (row) => row[c.key],
-        header: c.label,
-        sortingFn: (a: Row<typeof features, T>, b: Row<typeof features, T>) =>
-          String(a.original[c.key] ?? "").localeCompare(String(b.original[c.key] ?? ""), "vi"),
-        filterFn: (row, _columnId, filterValue) => !filterValue || String(row.original[c.key] ?? "") === filterValue,
-        cell: ({ row }) => (c.render ? c.render(row.original) : String(row.original[c.key] ?? "")),
-      })),
-    [columns],
-  );
+  const keySignature = columns.map((c) => c.key).join("|");
+  const keyListRef = useRef<Set<string>>(new Set());
+  keyListRef.current = new Set([...columns.map((c) => c.key), ...missingFilterKeys]);
+  const persistKey = `erp-daiaau:table:${storageKey ?? keySignature}`;
+
+  useEffect(() => {
+    hydratedRef.current = false;
+    try {
+      const raw = sessionStorage.getItem(persistKey);
+      const saved = raw ? (JSON.parse(raw) as { visibility?: ColumnVisibilityState; pageSize?: number; filters?: ColumnFiltersState }) : null;
+      if (saved) {
+        if (saved.visibility && typeof saved.visibility === "object") {
+          const valid = Object.fromEntries(
+            Object.entries(saved.visibility).filter(([k, v]) => keyListRef.current.has(k) && typeof v === "boolean"),
+          );
+          setColumnVisibility((prev) => ({ ...prev, ...valid }));
+        }
+        if (typeof saved.pageSize === "number" && (PAGE_SIZES as readonly number[]).includes(saved.pageSize)) {
+          setPagination((prev) => ({ ...prev, pageIndex: 0, pageSize: saved.pageSize as number }));
+        }
+        if (Array.isArray(saved.filters)) {
+          setColumnFilters(saved.filters.filter((f) => keyListRef.current.has(String(f.id))));
+        }
+      }
+    } catch {
+      /* sessionStorage không dùng được thì bỏ qua, bảng vẫn hoạt động */
+    }
+    hydratedRef.current = true;
+    setHydrated(true);
+  }, [persistKey]);
+
+  useEffect(() => {
+    if (!hydrated || !hydratedRef.current) return;
+    try {
+      sessionStorage.setItem(
+        persistKey,
+        JSON.stringify({ visibility: columnVisibility, pageSize: pagination.pageSize, filters: columnFilters }),
+      );
+    } catch {
+      /* bỏ qua */
+    }
+  }, [hydrated, persistKey, columnVisibility, pagination.pageSize, columnFilters]);
+
+  const columnMap = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
+
+  const tableColumns = useMemo<ColumnDef<typeof features, T>[]>(() => {
+    const real = columns.map((c) => ({
+      id: c.key,
+      accessorFn: (row: T) => row[c.key],
+      header: c.label,
+      sortingFn: (a: Row<typeof features, T>, b: Row<typeof features, T>) => {
+        const av = a.original[c.key];
+        const bv = b.original[c.key];
+        if (typeof av === "number" && typeof bv === "number") return av - bv;
+        return String(av ?? "").localeCompare(String(bv ?? ""), "vi", { numeric: true });
+      },
+      filterFn: (row: Row<typeof features, T>, _columnId: string, filterValue: unknown) =>
+        !filterValue || String(row.original[c.key] ?? "") === filterValue,
+      cell: ({ row }: { row: Row<typeof features, T> }) =>
+        c.render ? c.render(row.original) : String(row.original[c.key] ?? ""),
+    }));
+    const derived = missingFilterKeys.map((key) => ({
+      id: key,
+      accessorFn: (row: T) => row[key],
+      header: "",
+      filterFn: (row: Row<typeof features, T>, _columnId: string, filterValue: unknown) =>
+        !filterValue || String(row.original[key] ?? "") === filterValue,
+      cell: () => null,
+    }));
+    return [...real, ...derived] as unknown as ColumnDef<typeof features, T>[];
+  }, [columns, missingFilterKeys]);
 
   const table = useTable({
     features,
@@ -96,9 +201,11 @@ export function DataTable<T extends Record<string, unknown>>({
     onGlobalFilterChange: (updater) =>
       setQ((prev) => String((typeof updater === "function" ? updater(prev) : updater) ?? "")),
     globalFilterFn: (row, _columnId, filterValue) => {
-      const needle = String(filterValue ?? "").toLowerCase();
+      const needle = String(filterValue ?? "").trim().toLowerCase();
       if (!needle) return true;
-      return searchKeys.some((k) => String(row.original[k] ?? "").toLowerCase().includes(needle));
+      if (searchKeys.some((k) => String(row.original[k] ?? "").toLowerCase().includes(needle))) return true;
+      if (searchText && searchText(row.original).toLowerCase().includes(needle)) return true;
+      return false;
     },
     autoResetPageIndex: false,
   });
@@ -107,12 +214,46 @@ export function DataTable<T extends Record<string, unknown>>({
     setPagination((p) => (p.pageIndex === 0 ? p : { ...p, pageIndex: 0 }));
   }, [q, columnFilters, sorting]);
 
+  useEffect(() => {
+    if (!presetFilter) return;
+    setColumnFilters(presetFilter.value ? [{ id: presetFilter.key, value: presetFilter.value }] : []);
+  }, [presetFilter]);
+
   const pageRows = table.getRowModel().rows;
   const totalRows = table.getFilteredRowModel().rows.length;
   const pageCount = Math.max(1, table.getPageCount());
   const safePage = Math.min(pagination.pageIndex, pageCount - 1) + 1;
   const pageSize = pagination.pageSize;
   const start = (safePage - 1) * pageSize;
+
+  const numericKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of columns) {
+      if (c.align === "right") {
+        set.add(c.key);
+        continue;
+      }
+      if (c.align === "left" || c.align === "center") continue;
+      for (const r of rows) {
+        const value = r[c.key];
+        if (typeof value === "number" && Number.isFinite(value)) {
+          set.add(c.key);
+          break;
+        }
+      }
+    }
+    return set;
+  }, [columns, rows]);
+
+  function cellClassName(key: string) {
+    const def = columnMap.get(key);
+    const classes: string[] = [];
+    const numeric = numericKeys.has(key);
+    if (def?.align === "center") classes.push("cell-center");
+    else if (def?.align === "right" || numeric) classes.push("num");
+    if (numeric || key.toLowerCase().includes("id") || key === "po") classes.push("tabular");
+    return classes.join(" ") || undefined;
+  }
 
   function exportCsv() {
     const exportCols = table.getVisibleLeafColumns();
@@ -127,9 +268,14 @@ export function DataTable<T extends Record<string, unknown>>({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "erp-daiaau-bang.csv";
+    a.download = `${exportName}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  function clearFilters() {
+    setQ("");
+    setColumnFilters([]);
   }
 
   const windowStart = Math.max(1, Math.min(safePage - 2, pageCount - 4));
@@ -144,20 +290,24 @@ export function DataTable<T extends Record<string, unknown>>({
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Tìm mã, tên, PO, lô…"
+            placeholder={searchPlaceholder}
             aria-label="Tìm kiếm bảng"
           />
         </div>
         {filters?.map((f) => {
           const key = String(f.key);
           const value = String(columnFilters.find((c) => c.id === key)?.value ?? "");
+          const options: SearchSelectOption[] = [
+            { value: "", label: `${f.label}: tất cả` },
+            ...f.options,
+          ];
           return (
             <SearchSelect
               key={key}
               className="sselect-toolbar"
               value={value}
               ariaLabel={f.label}
-              options={[{ value: "", label: `${f.label}: tất cả` }, ...f.options]}
+              options={options}
               onChange={(next) =>
                 setColumnFilters((prev) => {
                   const rest = prev.filter((c) => c.id !== key);
@@ -215,6 +365,7 @@ export function DataTable<T extends Record<string, unknown>>({
                   <th
                     key={col.id}
                     aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"}
+                    className={cellClassName(col.id)}
                   >
                     <button type="button" className="th-sort" onClick={col.getToggleSortingHandler()}>
                       {columns.find((c) => c.key === col.id)?.label ?? col.id}
@@ -233,14 +384,21 @@ export function DataTable<T extends Record<string, unknown>>({
           </thead>
           <tbody>
             {pageRows.map((row) => (
-              <tr key={row.id} onClick={() => onRow?.(row.original)}>
+              <tr
+                key={row.id}
+                className={onRow ? "row-click" : undefined}
+                tabIndex={onRow ? 0 : undefined}
+                onClick={() => onRow?.(row.original)}
+                onKeyDown={(e) => {
+                  if (!onRow) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onRow(row.original);
+                  }
+                }}
+              >
                 {row.getVisibleCells().map((cell) => (
-                  <td
-                    key={cell.id}
-                    className={
-                      cell.column.id.toLowerCase().includes("id") || cell.column.id === "po" ? "tabular" : undefined
-                    }
-                  >
+                  <td key={cell.id} className={cellClassName(cell.column.id)}>
                     {flexRender(cell.column.columnDef.cell, cell.getContext())}
                   </td>
                 ))}
@@ -248,13 +406,22 @@ export function DataTable<T extends Record<string, unknown>>({
             ))}
           </tbody>
         </table>
-        {totalRows === 0 ? <EmptyState>Không có dòng phù hợp.</EmptyState> : null}
+        {totalRows === 0 ? (
+          <EmptyState>
+            <div>{rows.length === 0 ? emptyText ?? "Chưa có dữ liệu." : "Không có dòng phù hợp với từ khóa / bộ lọc hiện tại."}</div>
+            {rows.length > 0 && (q || columnFilters.length > 0) ? (
+              <button type="button" className="btn btn-ghost" onClick={clearFilters}>
+                Xóa tìm kiếm &amp; lọc
+              </button>
+            ) : null}
+          </EmptyState>
+        ) : null}
       </div>
       <div className="pager">
         <span className="tabular">
           {totalRows === 0
             ? "0 dòng"
-            : `Hiển thị ${start + 1}–${Math.min(start + pageSize, totalRows)} / ${totalRows}`}
+            : `Hiển thị ${start + 1}–${Math.min(start + pageSize, totalRows)} / ${totalRows} dòng`}
         </span>
         <label className="pager-size">
           Số dòng
@@ -272,14 +439,17 @@ export function DataTable<T extends Record<string, unknown>>({
             className="page-btn"
             disabled={!table.getCanPreviousPage()}
             onClick={() => table.previousPage()}
+            aria-label="Trang trước"
           >
-            Previous
+            Trước
           </button>
           {pages.map((n) => (
             <button
               key={n}
               type="button"
               className={`page-btn${n === safePage ? " on" : ""}`}
+              aria-current={n === safePage ? "page" : undefined}
+              aria-label={`Trang ${n}`}
               onClick={() => table.setPageIndex(n - 1)}
             >
               {n}
@@ -290,8 +460,9 @@ export function DataTable<T extends Record<string, unknown>>({
             className="page-btn"
             disabled={!table.getCanNextPage()}
             onClick={() => table.nextPage()}
+            aria-label="Trang sau"
           >
-            Next
+            Sau
           </button>
         </div>
       </div>
