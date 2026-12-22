@@ -25,6 +25,7 @@ import {
   machineName,
   machineParamPlaceholders,
   materialSpec,
+  orderItemsList,
   orders,
   products,
   qcRecords,
@@ -78,20 +79,33 @@ export function ProductDetail({ id }: { id: string }) {
     );
   }
 
-  const related = orders.filter((o) => o.productId === p.id);
+  const related = orders.filter((o) => orderItemsList(o).some((it) => it.productId === p.id));
   const poIds = new Set(related.map((o) => o.id));
-  const qty = related.reduce((sum, o) => sum + o.qtyKg, 0);
+  const lineQtyFor = (o: (typeof orders)[number]) =>
+    orderItemsList(o)
+      .filter((it) => it.productId === p.id)
+      .reduce((sum, it) => sum + it.qtyKg, 0);
+  const qty = related.reduce((sum, o) => sum + lineQtyFor(o), 0);
   const productLots = lotsForProduct(p.id);
   const stock = productLots.reduce((sum, l) => sum + l.qty, 0);
   const maxStock = Math.max(qty, stock, 1);
-  const lsx = workOrders.filter((w) => w.productId === p.id || poIds.has(w.po));
+  const lsx = workOrders.filter((w) => w.productId === p.id || (!w.itemId && poIds.has(w.po)));
   const mats = relatedMaterials(p);
   const matIds = mats.map((m) => m.id);
   const sups = relatedSuppliers(p);
   const supplierRows = sups.length > 0 ? sups : suppliers;
   const nvlLots = lotsForMaterials(matIds);
   const lotIds = new Set(productLots.map((l) => l.id));
-  const qc = qcRecords.filter((q) => poIds.has(q.po) || lotIds.has(q.lot));
+  const qc = qcRecords.filter((q) => {
+    if (lotIds.has(q.lot)) return true;
+    if (!poIds.has(q.po)) return false;
+    if (q.itemId) {
+      const o = orders.find((x) => x.id === q.po);
+      const item = o ? orderItemsList(o).find((it) => it.id === q.itemId) : undefined;
+      if (item) return item.productId === p.id;
+    }
+    return true;
+  });
   const poDefects = defects.filter((d) => poIds.has(d.po));
   const productDocs = documents.filter(
     (d) => d.group.includes("Biểu mẫu") || d.group.includes("Thiết kế") || d.name.toLowerCase().includes(p.material.toLowerCase()),
@@ -343,26 +357,35 @@ export function ProductDetail({ id }: { id: string }) {
               <SectionHeader title="Đơn hàng có mặt hàng này" action={<span className="chip">{related.length} PO</span>} />
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
-                  cols={["PO", "Khách hàng", "SL kg", "Hạn giao", "Công đoạn", "Trạng thái"]}
+                  cols={["PO", "Khách hàng", "SL dòng hàng kg", "Hạn giao", "Công đoạn", "Trạng thái"]}
                   align={["left", "left", "right", "left", "left", "left"]}
-                  rows={related.map((o) => [
-                    <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/don-hang/${o.id}`)}>
-                      {o.id}
-                    </button>,
-                    <button key="kh" type="button" className="btn-ghost" onClick={() => go(`#/khach-hang/${o.customerId}`)}>
-                      {customerName(o.customerId)}
-                    </button>,
-                    <span key="qty" className="tabular">
-                      {o.qtyKg}
-                    </span>,
-                    <span key="due" className="tabular">
-                      {fmtDate(o.due)}
-                    </span>,
-                    o.stage,
-                    <Badge key="status" tone={o.statusTone}>
-                      {o.status}
-                    </Badge>,
-                  ])}
+                  rows={related.map((o) => {
+                    const lineQty = lineQtyFor(o);
+                    const multi = orderItemsList(o).length > 1;
+                    return [
+                      <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/don-hang/${o.id}`)}>
+                        {o.id}
+                      </button>,
+                      <button key="kh" type="button" className="btn-ghost" onClick={() => go(`#/khach-hang/${o.customerId}`)}>
+                        {customerName(o.customerId)}
+                      </button>,
+                      <span key="qty" className="tabular">
+                        {lineQty}
+                        {multi ? (
+                          <small className="ceo-cell-sub" style={{ display: "block" }}>
+                            Tổng PO {o.qtyKg} kg · {orderItemsList(o).length} dòng
+                          </small>
+                        ) : null}
+                      </span>,
+                      <span key="due" className="tabular">
+                        {fmtDate(o.due)}
+                      </span>,
+                      o.stage,
+                      <Badge key="status" tone={o.statusTone}>
+                        {o.status}
+                      </Badge>,
+                    ];
+                  })}
                   empty="Mặt hàng chưa có đơn hàng trong seed."
                 />
               </div>

@@ -84,6 +84,9 @@ export type Customer = {
   group: string;
   contact: string;
   phone: string;
+  email: string;
+  taxCode: string;
+  address: string;
   city: string;
 };
 
@@ -100,11 +103,33 @@ export type Product = {
   status: string;
 };
 
+export type OrderItem = {
+  id: string;
+  productId: string;
+  qtyKg: number;
+  /** Đơn giá demo (đ/kg); khi nối dữ liệu thật lấy từ báo giá / hợp đồng. */
+  unitPrice: number;
+  note?: string;
+};
+
 export type Order = {
   id: string;
   customerId: string;
+  /** Mặt hàng chính (dòng đầu tiên) — giữ để tương thích các màn danh sách/báo cáo. */
   productId: string;
+  /** Tổng sản lượng các dòng hàng (kg). */
   qtyKg: number;
+  items: OrderItem[];
+  poDate: string;
+  contractNo: string;
+  deliveryAddress: string;
+  paymentTerms: string;
+  deliveryMethod: string;
+  priority: "Thường" | "Gấp" | "Hỏa tốc";
+  vatRate: number;
+  shippingFee: number;
+  depositPaid: number;
+  note: string;
   due: string;
   dueTone: Tone;
   status: string;
@@ -116,6 +141,7 @@ export type Order = {
 export type WorkOrder = {
   id: string;
   po: string;
+  itemId?: string;
   productId: string;
   stage: StageId;
   machine: string;
@@ -141,6 +167,8 @@ export type Lot = {
   unit: string;
   status: string;
   statusTone: Tone;
+  po?: string;
+  itemId?: string;
 };
 
 export type QcRecord = {
@@ -151,6 +179,20 @@ export type QcRecord = {
   result: string;
   resultTone: Tone;
   inspector: string;
+  itemId?: string;
+};
+
+export type DeliveryRecord = {
+  id: string;
+  po: string;
+  itemId?: string;
+  productId: string;
+  lot: string;
+  qtyKg: number;
+  date: string;
+  receiver: string;
+  vehicle: string;
+  note?: string;
 };
 
 export type Notice = {

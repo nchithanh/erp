@@ -1,4 +1,4 @@
-import { auditLogs, defects, designs, lots, orders, products, workOrders, workflowForPo } from "./seed";
+import { auditLogs, defects, designs, lots, orderItemsList, orderProductIds, orders, products, workOrders, workflowForPo } from "./seed";
 import type { Order, Tone } from "./types";
 
 export type HandoffInfo = {
@@ -106,18 +106,30 @@ function stepMeta(name: string, order: Order, print: boolean): Omit<HandoffInfo,
     case "QC & Kho thành phẩm":
       return {
         owner: "QC · Trần Thị Hoa & Kho thành phẩm",
-        nextAction: "Ghi nhận kết quả QC và nhập kho thành phẩm đạt",
+        nextAction:
+          orderItemsList(order).length > 1
+            ? "Ghi nhận kết quả QC cho từng dòng hàng và nhập kho thành phẩm đạt"
+            : "Ghi nhận kết quả QC và nhập kho thành phẩm đạt",
         nextHref: "#/qc",
         ctaLabel: "Mở QC",
-        condition: "Lô thành phẩm phải đạt QC trước khi nhập kho TP và trước khi giao hàng.",
+        condition:
+          orderItemsList(order).length > 1
+            ? "Lô thành phẩm của từng dòng hàng phải đạt QC trước khi nhập kho TP và trước khi giao hàng."
+            : "Lô thành phẩm phải đạt QC trước khi nhập kho TP và trước khi giao hàng.",
       };
     case "Giao hàng":
       return {
         owner: `Kinh doanh · ${order.sales} (phối hợp Kho TP)`,
-        nextAction: "Ghi nhận giao hàng cho lô thành phẩm đã QC đạt",
+        nextAction:
+          orderItemsList(order).length > 1
+            ? "Ghi nhận giao hàng cho từng dòng hàng từ lô thành phẩm đã QC đạt"
+            : "Ghi nhận giao hàng cho lô thành phẩm đã QC đạt",
         nextHref: `#/don-hang/${order.id}`,
         ctaLabel: "Mở hồ sơ PO",
-        condition: "Có lô TP đã QC đạt; ghi đủ ngày giao, sản lượng, người nhận / xe để chốt công nợ.",
+        condition:
+          orderItemsList(order).length > 1
+            ? "Mỗi dòng hàng cần lô TP tương ứng đã QC đạt; ghi đủ ngày giao, sản lượng, người nhận / xe cho từng dòng để chốt công nợ."
+            : "Có lô TP đã QC đạt; ghi đủ ngày giao, sản lượng, người nhận / xe để chốt công nợ.",
       };
     default:
       return {
@@ -133,8 +145,7 @@ function stepMeta(name: string, order: Order, print: boolean): Omit<HandoffInfo,
 export function handoffForPo(po: string): HandoffInfo | null {
   const order = orders.find((o) => o.id === po);
   if (!order) return null;
-  const product = products.find((p) => p.id === order.productId);
-  const print = Boolean(product?.print);
+  const print = orderProductIds(order).some((id) => products.find((p) => p.id === id)?.print);
   const steps = workflowForPo(po).map((s) =>
     !print && s.name === "In" && !DONE_STATES.has(s.state)
       ? { ...s, state: "Không áp dụng", tone: "neutral" as Tone }
@@ -227,7 +238,10 @@ export function handoffForPo(po: string): HandoffInfo | null {
 
   if (step.name === "Giao hàng") {
     const wellKnownDefect = defects.some((d) => d.po === po && d.status === "Chờ xử lý");
-    const tpLots = lots.filter((l) => l.sku === order.productId && l.warehouse === "tp");
+    const productIds = orderProductIds(order);
+    const tpLots = lots.filter(
+      (l) => l.sku !== undefined && productIds.includes(l.sku) && l.warehouse === "tp" && (!l.po || l.po === po),
+    );
     const passed = tpLots.filter((l) => l.status === "Đã QC đạt");
     if (wellKnownDefect && passed.length === 0) {
       info.blocker = "PO còn lỗi hàng chờ xử lý và chưa có lô TP đạt QC để giao.";

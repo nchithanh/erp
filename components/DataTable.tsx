@@ -21,7 +21,7 @@ import {
   type Row,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, Check, ChevronsUpDown, Columns3, Download, Search, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, ChevronsUpDown, Columns3, Download, LayoutList, Search, Table2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SearchSelectOption } from "./SearchSelect";
 import { SearchSelect } from "./SearchSelect";
@@ -35,6 +35,8 @@ export type Column<T> = {
   exportValue?: (row: T) => string | number | null | undefined;
   align?: "left" | "center" | "right";
   defaultHidden?: boolean;
+  /** Card/compact-table importance; inferred from column order when omitted. */
+  priority?: "primary" | "secondary" | "detail";
 };
 
 const PAGE_SIZES = [10, 20, 30, 40, 50] as const;
@@ -120,6 +122,51 @@ export function DataTable<T extends Record<string, unknown>>({
   const [importOpen, setImportOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const hydratedRef = useRef(false);
+  const [narrow, setNarrow] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const [viewPref, setViewPref] = useState<"auto" | "table" | "card">("auto");
+
+  useEffect(() => {
+    const narrowMq = window.matchMedia("(max-width: 700px)");
+    const compactMq = window.matchMedia("(max-width: 1024px)");
+    const sync = () => {
+      setNarrow(narrowMq.matches);
+      setCompact(compactMq.matches);
+    };
+    sync();
+    narrowMq.addEventListener("change", sync);
+    compactMq.addEventListener("change", sync);
+    try {
+      const saved = sessionStorage.getItem("erp-daiaau:table-view");
+      if (saved === "table" || saved === "card") setViewPref(saved);
+    } catch {
+      /* bỏ qua */
+    }
+    return () => {
+      narrowMq.removeEventListener("change", sync);
+      compactMq.removeEventListener("change", sync);
+    };
+  }, []);
+
+  const effectiveView: "table" | "card" = !compact
+    ? "table"
+    : viewPref === "card"
+      ? "card"
+      : viewPref === "table"
+        ? "table"
+        : narrow
+          ? "card"
+          : "table";
+
+  function toggleView() {
+    const next = effectiveView === "card" ? "table" : "card";
+    setViewPref(next);
+    try {
+      sessionStorage.setItem("erp-daiaau:table-view", next);
+    } catch {
+      /* bỏ qua */
+    }
+  }
 
   const keySignature = columns.map((c) => c.key).join("|");
   const keyListRef = useRef<Set<string>>(new Set());
@@ -187,6 +234,17 @@ export function DataTable<T extends Record<string, unknown>>({
   }, [hydrated, persistKey, columnVisibility, pagination.pageSize, columnFilters, q, sorting]);
 
   const columnMap = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
+
+  function priorityOf(c: Column<T>, index: number): "primary" | "secondary" | "detail" {
+    if (c.priority) return c.priority;
+    if (index === 0 || c.key === "status" || c.key === "statusTone") return "primary";
+    if (index <= 2) return "secondary";
+    return "detail";
+  }
+
+  function renderCell(c: Column<T>, row: T) {
+    return c.render ? c.render(row) : String(row[c.key] ?? "");
+  }
 
   const tableColumns = useMemo<ColumnDef<typeof features, T>[]>(() => {
     const real = columns.map((c) => ({
@@ -393,6 +451,16 @@ export function DataTable<T extends Record<string, unknown>>({
             Xóa tìm kiếm &amp; lọc
           </button>
         ) : null}
+        <button
+          type="button"
+          className="btn dt-view-toggle"
+          onClick={toggleView}
+          title={effectiveView === "card" ? "Chuyển sang hiển thị bảng" : "Chuyển sang hiển thị dạng thẻ"}
+          aria-pressed={effectiveView === "card"}
+        >
+          {effectiveView === "card" ? <Table2 size={15} /> : <LayoutList size={15} />}
+          {effectiveView === "card" ? "Dạng bảng" : "Dạng thẻ"}
+        </button>
         <button type="button" className="btn" onClick={exportCsv} title="Xuất CSV UTF-8 theo dòng đang lọc — mở trực tiếp bằng Excel">
           <Download size={15} />
           Xuất CSV (Excel)
@@ -402,68 +470,147 @@ export function DataTable<T extends Record<string, unknown>>({
           Nhập Excel (demo)
         </button>
       </div>
-      <div className="table-wrap">
-        <table className="data">
-          <thead>
-            <tr>
-              {table.getVisibleLeafColumns().map((col) => {
-                const sorted = col.getIsSorted();
-                return (
-                  <th
-                    key={col.id}
-                    aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"}
-                    className={cellClassName(col.id)}
-                  >
-                    <button type="button" className="th-sort" onClick={col.getToggleSortingHandler()}>
-                      {columns.find((c) => c.key === col.id)?.label ?? col.id}
-                      {sorted === "asc" ? (
-                        <ArrowUp size={13} />
-                      ) : sorted === "desc" ? (
-                        <ArrowDown size={13} />
-                      ) : (
-                        <ChevronsUpDown size={13} className="th-sort-idle" />
-                      )}
-                    </button>
-                  </th>
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody>
-            {pageRows.map((row) => (
-              <tr
+      {effectiveView === "card" ? (
+        <div className="dt-cards" role="list">
+          {pageRows.map((row) => {
+            const visible = table
+              .getVisibleLeafColumns()
+              .map((col) => columnMap.get(col.id))
+              .filter((c): c is Column<T> => Boolean(c))
+              .map((c) => ({ c, priority: priorityOf(c, columns.indexOf(c)) }));
+            const primary = visible.filter((v) => v.priority === "primary");
+            const secondary = visible.filter((v) => v.priority === "secondary");
+            const detail = visible.filter((v) => v.priority === "detail");
+            return (
+              <article
                 key={row.id}
-                className={onRow ? "row-click" : undefined}
+                className={`dt-card${onRow ? " row-click" : ""}`}
+                role={onRow ? "button" : "listitem"}
                 tabIndex={onRow ? 0 : undefined}
-                onClick={() => onRow?.(row.original)}
+                onClick={(e) => {
+                  if (!onRow) return;
+                  if ((e.target as HTMLElement).closest(".dt-card-more")) return;
+                  onRow(row.original);
+                }}
                 onKeyDown={(e) => {
                   if (!onRow) return;
+                  if ((e.target as HTMLElement).closest(".dt-card-more")) return;
                   if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     onRow(row.original);
                   }
                 }}
               >
-                {row.getVisibleCells().map((cell) => (
-                  <td key={cell.id} className={cellClassName(cell.column.id)}>
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </td>
-                ))}
+                {primary.length > 0 ? (
+                  <dl className="dt-card-head">
+                    {primary.map(({ c }) => (
+                      <div className="dt-card-field" key={c.key}>
+                        <dt>{c.label}</dt>
+                        <dd>{renderCell(c, row.original)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+                {secondary.length > 0 ? (
+                  <dl className="dt-card-body">
+                    {secondary.map(({ c }) => (
+                      <div className="dt-card-field" key={c.key}>
+                        <dt>{c.label}</dt>
+                        <dd>{renderCell(c, row.original)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+                {detail.length > 0 ? (
+                  <details className="dt-card-more" onClick={(e) => e.stopPropagation()}>
+                    <summary>Thông tin thêm</summary>
+                    <dl className="dt-card-body">
+                      {detail.map(({ c }) => (
+                        <div className="dt-card-field" key={c.key}>
+                          <dt>{c.label}</dt>
+                          <dd>{renderCell(c, row.original)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="table-wrap">
+          <table className="data dt-table">
+            <thead>
+              <tr>
+                {table.getVisibleLeafColumns().map((col) => {
+                  const sorted = col.getIsSorted();
+                  const def = columnMap.get(col.id);
+                  const prio = def ? priorityOf(def, columns.indexOf(def)) : "secondary";
+                  return (
+                    <th
+                      key={col.id}
+                      aria-sort={sorted === "asc" ? "ascending" : sorted === "desc" ? "descending" : "none"}
+                      className={`${cellClassName(col.id) ?? ""} dt-col-${prio}`.trim()}
+                    >
+                      <button type="button" className="th-sort" onClick={col.getToggleSortingHandler()}>
+                        {def?.label ?? col.id}
+                        {sorted === "asc" ? (
+                          <ArrowUp size={13} />
+                        ) : sorted === "desc" ? (
+                          <ArrowDown size={13} />
+                        ) : (
+                          <ChevronsUpDown size={13} className="th-sort-idle" />
+                        )}
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {totalRows === 0 ? (
-          <EmptyState>
-            <div>{rows.length === 0 ? emptyText ?? "Chưa có dữ liệu." : "Không có dòng phù hợp với từ khóa / bộ lọc hiện tại."}</div>
-            {rows.length > 0 && (q || columnFilters.length > 0) ? (
-              <button type="button" className="btn btn-ghost" onClick={clearFilters}>
-                Xóa tìm kiếm &amp; lọc
-              </button>
-            ) : null}
-          </EmptyState>
-        ) : null}
-      </div>
+            </thead>
+            <tbody>
+              {pageRows.map((row) => (
+                <tr
+                  key={row.id}
+                  className={onRow ? "row-click" : undefined}
+                  tabIndex={onRow ? 0 : undefined}
+                  onClick={() => onRow?.(row.original)}
+                  onKeyDown={(e) => {
+                    if (!onRow) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onRow(row.original);
+                    }
+                  }}
+                >
+                  {row.getVisibleCells().map((cell) => {
+                    const def = columnMap.get(cell.column.id);
+                    const prio = def ? priorityOf(def, columns.indexOf(def)) : "secondary";
+                    return (
+                      <td
+                        key={cell.id}
+                        className={`${cellClassName(cell.column.id) ?? ""} dt-col-${prio}`.trim()}
+                      >
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {totalRows === 0 ? (
+        <EmptyState>
+          <div>{rows.length === 0 ? emptyText ?? "Chưa có dữ liệu." : "Không có dòng phù hợp với từ khóa / bộ lọc hiện tại."}</div>
+          {rows.length > 0 && (q || columnFilters.length > 0) ? (
+            <button type="button" className="btn btn-ghost" onClick={clearFilters}>
+              Xóa tìm kiếm &amp; lọc
+            </button>
+          ) : null}
+        </EmptyState>
+      ) : null}
       <div className="pager">
         <span className="tabular">
           {totalRows === 0

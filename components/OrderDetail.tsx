@@ -2,31 +2,45 @@
 
 import * as Tabs from "@radix-ui/react-tabs";
 import { useState, type ReactNode } from "react";
-import { ActionButton, formatViNumber, parseViNumber } from "./ActionDialog";
+import { ActionButton, formatViNumber, parseViNumber, type ActionValues } from "./ActionDialog";
 import { Badge } from "./Badge";
 import { HandoffCard } from "./Handoff";
+import { historyForPo } from "@/lib/handoff";
 import { EmptyState, KpiStrip, MiniTable, SectionHeader } from "./ui";
 import { go } from "@/lib/hash";
 import {
   WAREHOUSE_LABEL,
   lotsForMaterials,
-  lotsForProduct,
   materialStock,
   pct,
   relatedMaterials,
   relatedSuppliers,
+  tpLotsForOrderItem,
 } from "@/lib/relations";
 import {
   DEMO_TODAY,
   STAGE_LABEL,
+  customerCredit,
   customerName,
+  customers,
   debts,
   defects,
+  deliveryRecords,
   designs,
   dataEntries,
+  formatVnd,
   lots,
   machineName,
   materialSpec,
+  orderItemValue,
+  orderItemsList,
+  orderProductIds,
+  orderProductsFull,
+  orderProductsLabel,
+  orderRemaining,
+  orderTotal,
+  orderValue,
+  orderVatAmount,
   orders,
   productName,
   products,
@@ -68,23 +82,46 @@ export function OrderDetail({ id }: { id: string }) {
   const steps = workflowForPo(order.id);
   const lsx = workOrders.filter((w) => w.po === order.id);
   const done = steps.filter((s) => s.tone === "success").length;
+  const items = orderItemsList(order);
+  const multiItem = items.length > 1;
   const product = products.find((p) => p.id === order.productId);
-  const design = designs.find((d) => d.po === order.id);
-  const entry = dataEntries.find((e) => e.po === order.id);
-  const mats = relatedMaterials(product);
+  const productIds = orderProductIds(order);
+  const itemProducts = items
+    .map((item) => products.find((p) => p.id === item.productId))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  const designRows = designs.filter((d) => d.po === order.id);
+  const entryRows = dataEntries.filter((e) => e.po === order.id);
+  const mats = Array.from(
+    new Map(itemProducts.flatMap((p) => relatedMaterials(p)).map((m) => [m.id, m])).values(),
+  );
   const matIds = mats.map((m) => m.id);
-  const sups = relatedSuppliers(product);
+  const sups = Array.from(
+    new Map(itemProducts.flatMap((p) => relatedSuppliers(p)).map((s) => [s.id, s])).values(),
+  );
   const supplierRows = sups.length > 0 ? sups : suppliers;
-  const poPurchases = purchases.filter((p) => p.po === order.id || matIds.includes(p.sku));
-  const productLots = lotsForProduct(order.productId);
+  const poPurchases = purchases.filter(
+    (p) => p.po === order.id || (p.po === "—" && matIds.includes(p.sku)),
+  );
+  const productLots = lots.filter(
+    (l) => productIds.includes(l.sku) && (!l.po || l.po === order.id),
+  );
   const nvlLots = lotsForMaterials(matIds);
-  const lotSkus = new Set([order.productId, ...matIds]);
-  const moves = warehouseMoves.filter((m) => lotSkus.has(m.sku));
+  const lotIds = new Set([...productLots.map((l) => l.id), ...nvlLots.map((l) => l.id)]);
+  const moves = warehouseMoves.filter((m) => lotIds.has(m.lot));
   const qc = qcRecords.filter((q) => q.po === order.id);
   const poDefects = defects.filter((d) => d.po === order.id);
+  const poDeliveries = deliveryRecords.filter((d) => d.po === order.id);
   const poDebts = debts.filter((d) => d.po === order.id);
   const customerDebts = debts.filter((d) => d.customerId === order.customerId);
-  const tpLots = productLots.filter((l) => l.warehouse === "tp");
+  const credit = customerCredit(order.customerId);
+  const customer = customers.find((c) => c.id === order.customerId);
+  const history = historyForPo(order.id);
+  const itemById = new Map(items.map((item) => [item.id, item]));
+  const deliveredQty = (itemId: string) =>
+    poDeliveries.filter((d) => d.itemId === itemId).reduce((sum, d) => sum + d.qtyKg, 0);
+  const firstItem = items[0];
+  const itemFromValues = (v: ActionValues) => items.find((item) => item.id === v.item) ?? firstItem;
+  const deliveryLotsFor = (v: ActionValues) => tpLotsForOrderItem(order.id, itemFromValues(v).productId);
   const baseStatuses = ["Chờ duyệt mẫu", "Đang sản xuất", "Trễ hạn"];
   const statusOptions =
     order.status === "Đã giao"
@@ -104,7 +141,8 @@ export function OrderDetail({ id }: { id: string }) {
               <Badge tone={order.statusTone}>{order.status}</Badge>
             </div>
             <p className="record-sub">
-              {customerName(order.customerId)} · {productName(order.productId)}
+              {customerName(order.customerId)} · {orderProductsLabel(order)} ·{" "}
+              <span className="tabular">{formatViNumber(order.qtyKg)} kg</span>
             </p>
           </div>
           <div className="record-actions">
@@ -113,6 +151,22 @@ export function OrderDetail({ id }: { id: string }) {
               variant="default"
               title={`Ghi nhận giao hàng · ${order.id}`}
               fields={[
+                ...(multiItem
+                  ? [
+                      {
+                        name: "item",
+                        label: "Dòng hàng",
+                        type: "select" as const,
+                        section: "Thông tin giao hàng",
+                        defaultValue: firstItem.id,
+                        options: items.map((item) => ({
+                          value: item.id,
+                          label: `${item.productId} · ${productName(item.productId)} · ${formatViNumber(item.qtyKg)} kg`,
+                        })),
+                        hint: "Chọn đúng dòng hàng cần giao; lô TP và sản lượng được kiểm theo dòng đó.",
+                      },
+                    ]
+                  : []),
                 {
                   name: "date",
                   label: "Ngày giao",
@@ -126,20 +180,29 @@ export function OrderDetail({ id }: { id: string }) {
                   type: "select",
                   section: "Thông tin giao hàng",
                   defaultValue: "",
-                  placeholder: tpLots.length > 0 ? "Chọn lô thành phẩm đã QC đạt…" : "Chưa có lô thành phẩm cho mặt hàng này",
-                  options: tpLots.map((l) => ({
-                    value: l.id,
-                    label: `${l.id} · ${formatViNumber(l.qty)} ${l.unit} · ${l.status}`,
-                  })),
-                  hint: "Chỉ lô thành phẩm Đã QC đạt mới đủ điều kiện ghi nhận giao hàng.",
+                  dependsOn: multiItem ? ["item"] : undefined,
+                  placeholder: (v: ActionValues) =>
+                    deliveryLotsFor(v).length > 0
+                      ? "Chọn lô thành phẩm đã QC đạt…"
+                      : `Chưa có lô thành phẩm cho ${productName(itemFromValues(v).productId)}`,
+                  options: (v: ActionValues) =>
+                    deliveryLotsFor(v).map((l) => ({
+                      value: l.id,
+                      label: `${l.id} · ${formatViNumber(l.qty)} ${l.unit} · ${l.status}`,
+                    })),
+                  hint: "Chỉ lô thành phẩm Đã QC đạt của dòng hàng mới đủ điều kiện ghi nhận giao hàng.",
                 },
                 {
                   name: "qty",
                   label: "Số lượng giao",
                   unit: "kg",
                   section: "Thông tin giao hàng",
-                  defaultValue: String(order.qtyKg),
-                  hint: `Sản lượng PO: ${formatViNumber(order.qtyKg)} kg. Có thể giao một phần không vượt sản lượng PO.`,
+                  defaultValue: String(firstItem.qtyKg),
+                  hint: (v: ActionValues) => {
+                    const item = itemFromValues(v);
+                    const delivered = deliveredQty(item.id);
+                    return `Dòng ${productName(item.productId)}: ${formatViNumber(item.qtyKg)} kg, đã giao ${formatViNumber(delivered)} kg, còn ${formatViNumber(Math.max(0, item.qtyKg - delivered))} kg. Có thể giao một phần không vượt sản lượng còn lại.`;
+                  },
                 },
                 {
                   name: "receiver",
@@ -152,8 +215,12 @@ export function OrderDetail({ id }: { id: string }) {
               ]}
               validate={(v) => {
                 const errs: Record<string, string> = {};
-                const lot = tpLots.find((l) => l.id === v.lot);
+                const item = itemFromValues(v);
+                const lotsForSelected = deliveryLotsFor(v);
+                const lot = lotsForSelected.find((l) => l.id === v.lot);
                 const qty = parseViNumber(v.qty);
+                const delivered = deliveredQty(item.id);
+                const remaining = Math.max(0, item.qtyKg - delivered);
                 if (order.status === "Đã giao") {
                   errs.lot = "Đơn đã ở trạng thái Đã giao — không ghi nhận thêm phiếu giao hàng.";
                   return errs;
@@ -161,24 +228,37 @@ export function OrderDetail({ id }: { id: string }) {
                 if (!v.date) errs.date = "Chọn ngày giao thực tế.";
                 if (!v.lot) {
                   errs.lot =
-                    tpLots.length === 0
-                      ? "Chưa có lô thành phẩm nào cho mặt hàng này — cần QC đạt và nhập kho TP trước."
+                    lotsForSelected.length === 0
+                      ? `Chưa có lô thành phẩm nào cho ${productName(item.productId)} — cần QC đạt và nhập kho TP trước.`
                       : "Chọn lô thành phẩm đã QC đạt để giao.";
                 } else if (!lot) {
-                  errs.lot = "Lô thành phẩm không hợp lệ với mặt hàng của PO.";
+                  errs.lot = multiItem
+                    ? `Lô thành phẩm không hợp lệ với dòng hàng ${item.productId}.`
+                    : "Lô thành phẩm không hợp lệ với mặt hàng của PO.";
                 } else if (lot.status !== "Đã QC đạt") {
                   errs.lot = `Lô ${lot.id} đang "${lot.status}" — chưa đạt QC nên không thể ghi nhận giao hàng.`;
                 }
-                if (!v.qty.trim()) errs.qty = "Nhập số lượng giao (kg).";
+                if (remaining <= 0) {
+                  errs.qty = multiItem
+                    ? `Dòng ${item.productId} đã giao đủ ${formatViNumber(item.qtyKg)} kg.`
+                    : `PO đã giao đủ ${formatViNumber(item.qtyKg)} kg.`;
+                } else if (!v.qty.trim()) errs.qty = "Nhập số lượng giao (kg).";
                 else if (qty === null || qty <= 0) errs.qty = "Số lượng giao phải là số lớn hơn 0 kg.";
-                else if (qty > order.qtyKg) errs.qty = `Không vượt sản lượng PO (${formatViNumber(order.qtyKg)} kg).`;
-                else if (lot && qty > lot.qty) errs.qty = `Vượt tồn lô ${lot.id} (${formatViNumber(lot.qty)} ${lot.unit}).`;
+                else if (qty > remaining) {
+                  errs.qty = multiItem
+                    ? `Vượt sản lượng còn lại của dòng ${item.productId} (${formatViNumber(remaining)} kg).`
+                    : `Không vượt sản lượng PO (${formatViNumber(item.qtyKg)} kg).`;
+                } else if (lot && qty > lot.qty) errs.qty = `Vượt tồn lô ${lot.id} (${formatViNumber(lot.qty)} ${lot.unit}).`;
                 if (!v.receiver.trim()) errs.receiver = "Ghi người nhận / xe để đối chiếu công nợ và chứng từ.";
                 return errs;
               }}
               summary={(v) => {
-                const lot = tpLots.find((l) => l.id === v.lot);
+                const item = itemFromValues(v);
+                const lotsForSelected = deliveryLotsFor(v);
+                const lot = lotsForSelected.find((l) => l.id === v.lot);
                 const qty = parseViNumber(v.qty);
+                const delivered = deliveredQty(item.id);
+                const remaining = Math.max(0, item.qtyKg - delivered);
                 if (order.status === "Đã giao") {
                   return (
                     <div className="summary-row summary-warn">
@@ -189,29 +269,44 @@ export function OrderDetail({ id }: { id: string }) {
                 }
                 return (
                   <>
+                    {multiItem ? (
+                      <div className="summary-row">
+                        <span>Dòng hàng</span>
+                        <span>
+                          {item.id} · {productName(item.productId)} — {formatViNumber(item.qtyKg)} kg
+                          {delivered > 0 ? ` (đã giao ${formatViNumber(delivered)} kg)` : ""}
+                        </span>
+                      </div>
+                    ) : null}
                     <div className="summary-row">
-                      <span>Lô TP & điều kiện QC</span>
+                      <span>Lô TP &amp; điều kiện QC</span>
                       {lot ? (
                         <span className={lot.status === "Đã QC đạt" ? undefined : "summary-error"}>
                           {lot.id} · {lot.status}
                           {lot.status !== "Đã QC đạt" ? " — chưa đủ điều kiện giao" : ""}
                         </span>
                       ) : (
-                        <span className={tpLots.every((l) => l.status !== "Đã QC đạt") ? "summary-error" : undefined}>
-                          {tpLots.length === 0
+                        <span className={lotsForSelected.every((l) => l.status !== "Đã QC đạt") ? "summary-error" : undefined}>
+                          {lotsForSelected.length === 0
                             ? "Chưa có lô TP nào của mặt hàng"
-                            : tpLots.every((l) => l.status !== "Đã QC đạt")
-                              ? `Chưa có lô TP đạt QC (hiện có: ${tpLots.map((l) => `${l.id} — ${l.status}`).join("; ")})`
+                            : lotsForSelected.every((l) => l.status !== "Đã QC đạt")
+                              ? `Chưa có lô TP đạt QC (hiện có: ${lotsForSelected.map((l) => `${l.id} — ${l.status}`).join("; ")})`
                               : "Chưa chọn lô thành phẩm"}
                         </span>
                       )}
                     </div>
-                    {qty !== null && qty > 0 && !lot ? (
-                      <div className="summary-row">
+                    {qty !== null && qty > 0 ? (
+                      <div
+                        className={`summary-row${
+                          qty > remaining || (lot && qty > lot.qty) ? " summary-warn" : ""
+                        }`}
+                      >
                         <span>Số lượng giao</span>
                         <span>
-                          {formatViNumber(qty)} / {formatViNumber(order.qtyKg)} kg PO (
-                          {order.qtyKg > 0 ? Math.round((qty / order.qtyKg) * 100) : 0}%)
+                          {formatViNumber(qty)} / {formatViNumber(item.qtyKg)} kg PO (
+                          {item.qtyKg > 0 ? Math.round((qty / item.qtyKg) * 100) : 0}%)
+                          {multiItem ? ` · còn lại ${formatViNumber(remaining)} kg` : ""}
+                          {lot ? ` · tồn lô ${formatViNumber(lot.qty)} ${lot.unit}` : ""}
                         </span>
                       </div>
                     ) : null}
@@ -334,14 +429,20 @@ export function OrderDetail({ id }: { id: string }) {
           <div>
             <dt>Mặt hàng</dt>
             <dd>
-              <button type="button" className="btn-ghost" onClick={() => go(`#/mat-hang/${order.productId}`)}>
-                {order.productId}
-              </button>
+              {multiItem ? (
+                <button type="button" className="btn-ghost" onClick={() => setTab("overview")}>
+                  {items.length} mặt hàng · {orderProductsFull(order)}
+                </button>
+              ) : (
+                <button type="button" className="btn-ghost" onClick={() => go(`#/mat-hang/${order.productId}`)}>
+                  {order.productId}
+                </button>
+              )}
             </dd>
           </div>
           <div>
             <dt>Sản lượng</dt>
-            <dd className="tabular">{order.qtyKg} kg</dd>
+            <dd className="tabular">{formatViNumber(order.qtyKg)} kg</dd>
           </div>
           <div>
             <dt>Hạn giao</dt>
@@ -355,12 +456,43 @@ export function OrderDetail({ id }: { id: string }) {
             <dt>Kinh doanh</dt>
             <dd>{order.sales}</dd>
           </div>
+          <div>
+            <dt>Ngày đặt</dt>
+            <dd className="tabular">{fmtDate(order.poDate)}</dd>
+          </div>
+          <div>
+            <dt>Hợp đồng</dt>
+            <dd className="tabular">{order.contractNo}</dd>
+          </div>
+          <div>
+            <dt>Ưu tiên</dt>
+            <dd>{order.priority}</dd>
+          </div>
+          <div>
+            <dt>Phương thức giao</dt>
+            <dd>{order.deliveryMethod}</dd>
+          </div>
+          <div>
+            <dt>Địa chỉ giao</dt>
+            <dd>{order.deliveryAddress}</dd>
+          </div>
+          <div>
+            <dt>Liên hệ</dt>
+            <dd>
+              {customer ? `${customer.contact} · ${customer.phone}` : "—"}
+            </dd>
+          </div>
         </dl>
       </div>
       <HandoffCard po={order.id} />
       <KpiStrip
         items={[
-          { label: "Sản lượng", value: `${order.qtyKg} kg`, hint: "Theo PO · bấm xem tổng quan", onClick: () => setTab("overview") },
+          {
+            label: "Sản lượng",
+            value: `${formatViNumber(order.qtyKg)} kg`,
+            hint: multiItem ? `Theo PO · ${items.length} mặt hàng · bấm xem tổng quan` : "Theo PO · bấm xem tổng quan",
+            onClick: () => setTab("overview"),
+          },
           { label: "Bước hoàn thành", value: `${done}/${steps.length}`, hint: "Bấm để xem luồng", pill: `${done} bước`, tone: "success", onClick: () => setTab("overview") },
           { label: "Lệnh SX", value: lsx.length, hint: "Bấm để mở tab lệnh", onClick: () => setTab("lsx") },
           {
@@ -415,15 +547,17 @@ export function OrderDetail({ id }: { id: string }) {
                   </div>
                   <div>
                     <dt>Mặt hàng</dt>
-                    <dd>{product ? `${product.id} · ${product.name}` : order.productId}</dd>
+                    <dd>{multiItem ? `${items.length} mặt hàng · ${orderProductsFull(order)}` : product ? `${product.id} · ${product.name}` : order.productId}</dd>
                   </div>
                   <div>
                     <dt>Nhóm / chất liệu</dt>
-                    <dd>{product ? `${product.group} · ${product.material}` : "—"}</dd>
+                    <dd>{itemProducts.length > 0 ? [...new Set(itemProducts.map((p) => `${p.group} · ${p.material}`))].join("; ") : "—"}</dd>
                   </div>
                   <div>
                     <dt>Sản lượng</dt>
-                    <dd className="tabular">{order.qtyKg} kg</dd>
+                    <dd className="tabular">
+                      {formatViNumber(order.qtyKg)} kg{multiItem ? ` · ${items.length} dòng hàng` : ""}
+                    </dd>
                   </div>
                   <div>
                     <dt>Hạn giao</dt>
@@ -439,6 +573,34 @@ export function OrderDetail({ id }: { id: string }) {
                   <div>
                     <dt>Kinh doanh</dt>
                     <dd>{order.sales}</dd>
+                  </div>
+                  <div>
+                    <dt>Ngày đặt</dt>
+                    <dd className="tabular">{fmtDate(order.poDate)}</dd>
+                  </div>
+                  <div>
+                    <dt>Hợp đồng</dt>
+                    <dd className="tabular">{order.contractNo}</dd>
+                  </div>
+                  <div>
+                    <dt>Ưu tiên</dt>
+                    <dd>{order.priority}</dd>
+                  </div>
+                  <div>
+                    <dt>Phương thức giao</dt>
+                    <dd>{order.deliveryMethod}</dd>
+                  </div>
+                  <div>
+                    <dt>Địa chỉ giao</dt>
+                    <dd>{order.deliveryAddress}</dd>
+                  </div>
+                  <div>
+                    <dt>Liên hệ</dt>
+                    <dd>{customer ? `${customer.contact} · ${customer.phone} · ${customer.email}` : "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>Ghi chú</dt>
+                    <dd>{order.note || "—"}</dd>
                   </div>
                 </dl>
               </div>
@@ -463,8 +625,120 @@ export function OrderDetail({ id }: { id: string }) {
                   </ul>
                 </div>
                 <p className="note" style={{ margin: "0 0.75rem 0.75rem" }}>
-                  Dữ liệu đã qua công đoạn không mở sửa tự do trên demo — chỉ xem và truy vết.
+                  Dữ liệu đã qua công đoạn không mở sửa tự do trên demo — chỉ xem và truy vết. Công đoạn In chỉ áp dụng khi có ít nhất một mặt hàng cần in.
                 </p>
+              </div>
+            </div>
+            <div className="detail-stack" style={{ marginTop: "0.75rem" }}>
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Mặt hàng trong đơn"
+                  action={
+                    <span className="chip">
+                      {items.length} dòng · {formatViNumber(order.qtyKg)} kg
+                    </span>
+                  }
+                />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Dòng", "Mặt hàng", "Quy cách", "SL (kg)", "Đơn giá", "Thành tiền", "Đã giao", "Ghi chú"]}
+                    rows={items.map((item, index) => {
+                      const p = products.find((x) => x.id === item.productId);
+                      const delivered = deliveredQty(item.id);
+                      return [
+                        <span key="line" className="tabular">
+                          Dòng {index + 1}
+                        </span>,
+                        <button key="product" type="button" className="btn-ghost" onClick={() => go(`#/mat-hang/${item.productId}`)}>
+                          {item.productId} · {productName(item.productId)}
+                        </button>,
+                        p ? `${p.size} · ${p.thickness} · ${p.material}` : "—",
+                        <span key="qty" className="tabular">
+                          {formatViNumber(item.qtyKg)}
+                        </span>,
+                        <span key="price" className="tabular">
+                          {formatVnd(item.unitPrice)}/kg
+                        </span>,
+                        <span key="amount" className="tabular">
+                          {formatVnd(orderItemValue(item))}
+                        </span>,
+                        <span key="delivered" className="tabular">
+                          {formatViNumber(delivered)} kg
+                        </span>,
+                        item.note ?? "—",
+                      ];
+                    })}
+                    align={["left", "left", "left", "right", "right", "right", "right", "left"]}
+                    empty="Chưa có dòng hàng nào."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Thông tin thương mại & thanh toán"
+                  action={<span className="chip">{formatVnd(orderTotal(order))}</span>}
+                />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <dl className="attr-grid">
+                    <div>
+                      <dt>Tạm tính (chưa VAT)</dt>
+                      <dd className="tabular">{formatVnd(orderValue(order.id))}</dd>
+                    </div>
+                    <div>
+                      <dt>VAT {Math.round(order.vatRate * 100)}%</dt>
+                      <dd className="tabular">{formatVnd(orderVatAmount(order))}</dd>
+                    </div>
+                    <div>
+                      <dt>Phí giao hàng</dt>
+                      <dd className="tabular">{formatVnd(order.shippingFee)}</dd>
+                    </div>
+                    <div>
+                      <dt>Tổng thanh toán</dt>
+                      <dd className="tabular">{formatVnd(orderTotal(order))}</dd>
+                    </div>
+                    <div>
+                      <dt>Đã cọc / thanh toán</dt>
+                      <dd className="tabular">{formatVnd(order.depositPaid)}</dd>
+                    </div>
+                    <div>
+                      <dt>Còn lại</dt>
+                      <dd className="tabular">{formatVnd(orderRemaining(order))}</dd>
+                    </div>
+                    <div>
+                      <dt>Điều khoản thanh toán</dt>
+                      <dd>{order.paymentTerms}</dd>
+                    </div>
+                    <div>
+                      <dt>Hạn mức công nợ khách</dt>
+                      <dd>
+                        {credit.limit} · {credit.term}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Lịch sử thay đổi gần nhất"
+                  action={<span className="chip">{history.length} bản ghi</span>}
+                />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Thời gian", "Người thực hiện", "Hành động", "Đối tượng"]}
+                    rows={history.slice(0, 8).map((log) => [
+                      <span key="time" className="tabular">
+                        {log.time}
+                      </span>,
+                      log.user,
+                      log.action,
+                      <span key="target" className="tabular">
+                        {log.target}
+                      </span>,
+                    ])}
+                    align={["left", "left", "left", "left"]}
+                    empty="Chưa có bản ghi thay đổi cho PO này."
+                  />
+                </div>
               </div>
             </div>
           </Tabs.Content>
@@ -474,25 +748,26 @@ export function OrderDetail({ id }: { id: string }) {
               <SectionHeader title="Lệnh sản xuất theo PO" action={<span className="chip">{lsx.length} lệnh</span>} />
               <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                 <MiniTable
-                  cols={["LSX", "Công đoạn", "Máy", "Ca", "KH kg", "TT kg", "Trạng thái"]}
+                  cols={["LSX", "Mặt hàng", "Công đoạn", "Máy", "Ca", "KH kg", "TT kg", "Trạng thái"]}
                   rows={lsx.map((w) => [
                     <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/lenh-san-xuat/${w.id}`)}>
                       {w.id}
                     </button>,
+                    w.itemId ? `${w.itemId} · ${productName(w.productId)}` : productName(w.productId),
                     STAGE_LABEL[w.stage],
                     machineName(w.machine),
                     w.shift,
                     <span key="plan" className="tabular">
-                      {w.planKg}
+                      {formatViNumber(w.planKg)}
                     </span>,
                     <span key="actual" className="tabular">
-                      {w.actualKg}
+                      {formatViNumber(w.actualKg)}
                     </span>,
                     <Badge key="status" tone={w.statusTone}>
                       {w.status}
                     </Badge>,
                   ])}
-                  align={["left", "left", "left", "left", "right", "right", "left"]}
+                  align={["left", "left", "left", "left", "left", "right", "right", "left"]}
                   empty="PO chưa có lệnh sản xuất (minh họa)."
                 />
               </div>
@@ -507,74 +782,70 @@ export function OrderDetail({ id }: { id: string }) {
               <div className="detail-sub">
                 <SectionHeader
                   title="Hồ sơ thiết kế"
-                  action={
-                    design ? (
-                      <button type="button" className="btn" onClick={() => go(`#/thiet-ke/${design.id}`)}>
-                        Mở thiết kế
-                      </button>
-                    ) : null
-                  }
+                  action={<span className="chip">{designRows.length} hồ sơ</span>}
                 />
-                {design ? (
-                  <dl className="attr-grid">
-                    <div>
-                      <dt>Mã thiết kế</dt>
-                      <dd className="tabular">{design.id}</dd>
-                    </div>
-                    <div>
-                      <dt>Phiên bản</dt>
-                      <dd>{design.version}</dd>
-                    </div>
-                    <div>
-                      <dt>Mặt hàng</dt>
-                      <dd>{productName(design.productId)}</dd>
-                    </div>
-                    <div>
-                      <dt>Trạng thái</dt>
-                      <dd>
-                        <Badge tone={design.tone}>{design.status}</Badge>
-                      </dd>
-                    </div>
-                  </dl>
-                ) : (
-                  <div className="detail-empty">PO chưa có hồ sơ thiết kế.</div>
-                )}
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã thiết kế", "Mặt hàng", "Phiên bản", "Trạng thái", ""]}
+                    rows={designRows.map((design) => [
+                      <span key="id" className="tabular">
+                        {design.id}
+                      </span>,
+                      <span key="product">
+                        {productName(design.productId)}
+                        {design.itemId ? ` · ${design.itemId}` : ""}
+                      </span>,
+                      design.version,
+                      <Badge key="tone" tone={design.tone}>
+                        {design.status}
+                      </Badge>,
+                      <button key="open" type="button" className="btn-ghost" onClick={() => go(`#/thiet-ke/${design.id}`)}>
+                        Mở thiết kế
+                      </button>,
+                    ])}
+                    align={["left", "left", "left", "left", "right"]}
+                    empty="PO chưa có hồ sơ thiết kế."
+                  />
+                </div>
               </div>
               <div className="detail-sub">
-                <SectionHeader title="Phiếu nhập liệu" />
-                {entry ? (
-                  <dl className="attr-grid">
-                    <div>
-                      <dt>Mã phiếu</dt>
-                      <dd className="tabular">{entry.id}</dd>
-                    </div>
-                    <div>
-                      <dt>Mặt hàng</dt>
-                      <dd>{productName(entry.productId)}</dd>
-                    </div>
-                    <div>
-                      <dt>Trạng thái</dt>
-                      <dd>
-                        <Badge tone={entry.tone}>{entry.status}</Badge>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Thiết kế &amp; duyệt</dt>
-                      <dd>Xem tab thiết kế / checklist duyệt mẫu</dd>
-                    </div>
-                  </dl>
-                ) : (
-                  <div className="detail-empty">PO chưa có phiếu nhập liệu.</div>
-                )}
+                <SectionHeader title="Phiếu nhập liệu" action={<span className="chip">{entryRows.length} phiếu</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã phiếu", "Mặt hàng", "Trạng thái", "Thiết kế & duyệt"]}
+                    rows={entryRows.map((entry) => [
+                      <span key="id" className="tabular">
+                        {entry.id}
+                      </span>,
+                      <span key="product">
+                        {productName(entry.productId)}
+                        {entry.itemId ? ` · ${entry.itemId}` : ""}
+                      </span>,
+                      <Badge key="tone" tone={entry.tone}>
+                        {entry.status}
+                      </Badge>,
+                      "Xem tab thiết kế / checklist duyệt mẫu",
+                    ])}
+                    align={["left", "left", "left", "left"]}
+                    empty="PO chưa có phiếu nhập liệu."
+                  />
+                </div>
               </div>
             </div>
-            <p className="note">Quy tắc: nhập liệu &amp; thiết kế phải xong trước khi lên lệnh sản xuất (theo luồng xuyên suốt).</p>
+            <p className="note">Quy tắc: mỗi dòng hàng có hồ sơ thiết kế / phiếu nhập liệu riêng và phải xong trước khi lên lệnh sản xuất (theo luồng xuyên suốt).</p>
           </Tabs.Content>
 
           <Tabs.Content value="purchase" className="tab-panel detail-body">
             <div className="detail-stack">
               <div className="detail-sub">
-                <SectionHeader title="Nguyên vật liệu sử dụng" action={<span className="chip">{product?.material ?? "—"}</span>} />
+                <SectionHeader
+                  title="Nguyên vật liệu sử dụng"
+                  action={
+                    <span className="chip">
+                      {itemProducts.length > 0 ? [...new Set(itemProducts.map((p) => p.material))].join(" / ") : "—"}
+                    </span>
+                  }
+                />
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
                     cols={["Mã NVL", "Tên", "Nhóm", "ĐVT", "Tồn kho NVL", "Định mức", "Hao hụt", "Giá"]}
@@ -742,20 +1013,25 @@ export function OrderDetail({ id }: { id: string }) {
                 <SectionHeader title="Phiếu kiểm QC theo PO" action={<span className="chip">{qc.length} phiếu</span>} />
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
                   <MiniTable
-                    cols={["Phiếu QC", "Lô", "Công đoạn", "Kết quả", "Người kiểm"]}
-                    rows={qc.map((q) => [
-                      <span key="id" className="tabular">
-                        {q.id}
-                      </span>,
-                      <span key="lot" className="tabular">
-                        {q.lot}
-                      </span>,
-                      q.stage,
-                      <Badge key="tone" tone={q.resultTone}>
-                        {q.result}
-                      </Badge>,
-                      q.inspector,
-                    ])}
+                    cols={["Phiếu QC", "Mặt hàng", "Lô", "Công đoạn", "Kết quả", "Người kiểm"]}
+                    rows={qc.map((q) => {
+                      const item = q.itemId ? itemById.get(q.itemId) : undefined;
+                      return [
+                        <span key="id" className="tabular">
+                          {q.id}
+                        </span>,
+                        item ? `${item.productId} · ${productName(item.productId)}` : "—",
+                        <span key="lot" className="tabular">
+                          {q.lot}
+                        </span>,
+                        q.stage,
+                        <Badge key="tone" tone={q.resultTone}>
+                          {q.result}
+                        </Badge>,
+                        q.inspector,
+                      ];
+                    })}
+                    align={["left", "left", "left", "left", "left", "left"]}
                     empty="Chưa có phiếu QC cho PO này (minh họa)."
                   />
                 </div>
@@ -787,6 +1063,70 @@ export function OrderDetail({ id }: { id: string }) {
 
           <Tabs.Content value="delivery" className="tab-panel detail-body">
             <div className="detail-stack">
+              <div className="detail-sub">
+                <SectionHeader
+                  title="Tổng hợp giao hàng theo dòng"
+                  action={
+                    <span className="chip">
+                      {poDeliveries.length} phiếu · {formatViNumber(poDeliveries.reduce((s, d) => s + d.qtyKg, 0))} kg
+                    </span>
+                  }
+                />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Dòng hàng", "SL PO (kg)", "Đã giao (kg)", "Còn lại (kg)", "Trạng thái giao"]}
+                    rows={items.map((item) => {
+                      const delivered = deliveredQty(item.id);
+                      const remaining = Math.max(0, item.qtyKg - delivered);
+                      return [
+                        `${item.id} · ${productName(item.productId)}`,
+                        <span key="ordered" className="tabular">
+                          {formatViNumber(item.qtyKg)}
+                        </span>,
+                        <span key="delivered" className="tabular">
+                          {formatViNumber(delivered)}
+                        </span>,
+                        <span key="remaining" className="tabular">
+                          {formatViNumber(remaining)}
+                        </span>,
+                        <Badge key="state" tone={remaining === 0 ? "success" : delivered > 0 ? "info" : "neutral"}>
+                          {remaining === 0 ? "Đã giao đủ" : delivered > 0 ? "Giao một phần" : "Chưa giao"}
+                        </Badge>,
+                      ];
+                    })}
+                    align={["left", "right", "right", "right", "left"]}
+                    empty="Chưa có dòng hàng."
+                  />
+                </div>
+              </div>
+              <div className="detail-sub">
+                <SectionHeader title="Lịch sử giao hàng" action={<span className="chip">{poDeliveries.length} phiếu</span>} />
+                <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>
+                  <MiniTable
+                    cols={["Mã phiếu", "Ngày giao", "Dòng hàng", "Lô TP", "SL (kg)", "Người nhận", "Xe", "Ghi chú"]}
+                    rows={poDeliveries.map((d) => [
+                      <span key="id" className="tabular">
+                        {d.id}
+                      </span>,
+                      <span key="date" className="tabular">
+                        {fmtDate(d.date)}
+                      </span>,
+                      `${d.productId} · ${productName(d.productId)}`,
+                      <span key="lot" className="tabular">
+                        {d.lot}
+                      </span>,
+                      <span key="qty" className="tabular">
+                        {formatViNumber(d.qtyKg)}
+                      </span>,
+                      d.receiver,
+                      d.vehicle,
+                      d.note ?? "—",
+                    ])}
+                    align={["left", "left", "left", "left", "right", "left", "left", "left"]}
+                    empty="PO chưa có phiếu giao hàng."
+                  />
+                </div>
+              </div>
               <div className="detail-sub">
                 <SectionHeader title="Công nợ theo PO" action={<span className="chip">{poDebts.length} dòng</span>} />
                 <div className="detail-body" style={{ padding: "0 0.75rem 0.75rem" }}>

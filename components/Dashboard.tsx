@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   Wrench,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge } from "./Badge";
 import { PlanActualBars } from "./charts";
 import { SearchSelect } from "./SearchSelect";
@@ -29,8 +29,8 @@ import {
   lots,
   machines,
   materials,
+  orderProductsLabel,
   orders,
-  productName,
   qcRecords,
   workOrders,
 } from "@/lib/seed";
@@ -91,6 +91,32 @@ export function Dashboard() {
   const [stageFilter, setStageFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [chartYear, setChartYear] = useState(PRODUCTION_YEARS[0]);
+  const [compact, setCompact] = useState(false);
+  const [openBlocks, setOpenBlocks] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 700px)");
+    const sync = () => setCompact(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+
+  function mobileToggle(id: string, label: string) {
+    const isOpen = Boolean(openBlocks[id]);
+    return (
+      <button
+        type="button"
+        className="dash-mobile-toggle"
+        aria-expanded={isOpen}
+        aria-controls={`dash-block-${id}`}
+        onClick={() => setOpenBlocks((prev) => ({ ...prev, [id]: !prev[id] }))}
+      >
+        {isOpen ? "Thu gọn" : `Xem chi tiết ${label}`}
+        <ChevronRight size={14} aria-hidden />
+      </button>
+    );
+  }
 
   const statusOptions = useMemo(
     () => ["all", ...Array.from(new Set(workOrders.map((w) => w.status)))],
@@ -181,7 +207,8 @@ export function Dashboard() {
         return a.order.id.localeCompare(b.order.id);
       });
   }, [woByPo]);
-  const attentionRows = attentionAll.slice(0, 8);
+  const attentionLimit = compact ? 5 : 8;
+  const attentionRows = attentionAll.slice(0, attentionLimit);
 
   const bottleneckRows = useMemo(
     () =>
@@ -381,36 +408,55 @@ export function Dashboard() {
             <tbody>
               {attentionRows.map(({ order: o, plan, actual, progress }) => (
                 <tr key={o.id} onClick={() => go(`#/don-hang/${o.id}`)}>
-                  <td className="tabular">
-                    <b>{o.id}</b>
+                  <td className="tabular" data-label="PO">
+                    <span className="dash-cell-val">
+                      <b>{o.id}</b>
+                    </span>
                   </td>
-                  <td>{customerName(o.customerId)}</td>
-                  <td>{productName(o.productId)}</td>
-                  <td>{o.stage}</td>
-                  <td>
-                    <div className="dash-progress">
-                      <span className="dash-progress-track">
-                        <span
-                          style={{
-                            width: `${progress}%`,
-                            background: TONE_BAR[dueTone(o)] ?? TONE_BAR.neutral,
-                          }}
-                        />
-                      </span>
-                      <b className="tabular">{progress}%</b>
-                    </div>
-                    <small className="ceo-cell-sub tabular">
-                      {num(actual)}/{num(plan)} kg
-                    </small>
+                  <td data-label="Khách hàng">
+                    <span className="dash-cell-val">{customerName(o.customerId)}</span>
                   </td>
-                  <td>
-                    <span className="tabular">{shortDue(o.due)}</span>
-                    <small className="ceo-cell-sub">
-                      <Badge tone={dueTone(o)}>{dueLabel(o)}</Badge>
-                    </small>
+                  <td data-label="Mặt hàng">
+                    <span className="dash-cell-val">
+                      {orderProductsLabel(o)}
+                      {o.items && o.items.length > 1 ? (
+                        <small className="ceo-cell-sub">{o.items.length} dòng hàng</small>
+                      ) : null}
+                    </span>
                   </td>
-                  <td>
-                    <Badge tone={o.statusTone}>{o.status}</Badge>
+                  <td data-label="Công đoạn">
+                    <span className="dash-cell-val">{o.stage}</span>
+                  </td>
+                  <td data-label="Sản lượng / tiến độ">
+                    <span className="dash-cell-val">
+                      <div className="dash-progress">
+                        <span className="dash-progress-track">
+                          <span
+                            style={{
+                              width: `${progress}%`,
+                              background: TONE_BAR[dueTone(o)] ?? TONE_BAR.neutral,
+                            }}
+                          />
+                        </span>
+                        <b className="tabular">{progress}%</b>
+                      </div>
+                      <small className="ceo-cell-sub tabular">
+                        {num(actual)}/{num(plan)} kg
+                      </small>
+                    </span>
+                  </td>
+                  <td data-label="Hạn giao">
+                    <span className="dash-cell-val">
+                      <span className="tabular">{shortDue(o.due)}</span>
+                      <small className="ceo-cell-sub">
+                        <Badge tone={dueTone(o)}>{dueLabel(o)}</Badge>
+                      </small>
+                    </span>
+                  </td>
+                  <td data-label="Trạng thái">
+                    <span className="dash-cell-val">
+                      <Badge tone={o.statusTone}>{o.status}</Badge>
+                    </span>
                   </td>
                 </tr>
               ))}
@@ -441,6 +487,11 @@ export function Dashboard() {
               Kế hoạch sản xuất
             </button>
           </header>
+          {mobileToggle("production", "tổng quan sản xuất")}
+          <div
+            id="dash-block-production"
+            className={`dash-collapsible${openBlocks.production ? " open" : ""}`}
+          >
           <div className="ceo-metric-grid">
             <button type="button" className="ceo-metric" onClick={() => go("#/tien-do")}>
               <span className="ceo-metric-label">Sản lượng thực tế / kế hoạch</span>
@@ -477,6 +528,7 @@ export function Dashboard() {
               <small>đã xong trong dữ liệu hiện có</small>
             </button>
           </div>
+          </div>
         </section>
 
         <section className="dash-card">
@@ -489,6 +541,11 @@ export function Dashboard() {
               <p>Lệnh đang chạy, chờ, thuộc đơn quá hạn và sản lượng thực tế đang làm</p>
             </div>
           </header>
+          {mobileToggle("bottleneck", "điểm nghẽn công đoạn")}
+          <div
+            id="dash-block-bottleneck"
+            className={`dash-collapsible${openBlocks.bottleneck ? " open" : ""}`}
+          >
           <div className="dash-table-wrap">
             <table className="dash-table ceo-bottleneck">
               <thead>
@@ -520,6 +577,7 @@ export function Dashboard() {
           <p className="ceo-footnote">
             SL thực tế = sản lượng lũy kế của lệnh đang thực hiện. Công đoạn In chỉ áp dụng khi đơn hàng yêu cầu in.
           </p>
+          </div>
         </section>
       </div>
 
@@ -537,6 +595,11 @@ export function Dashboard() {
               Báo cáo quản trị
             </button>
           </header>
+          {mobileToggle("inventory", "tồn kho & chất lượng")}
+          <div
+            id="dash-block-inventory"
+            className={`dash-collapsible${openBlocks.inventory ? " open" : ""}`}
+          >
           <div className="ceo-inv-grid">
             <div className="ceo-inv-col">
               <div className="ceo-wh-row">
@@ -605,6 +668,7 @@ export function Dashboard() {
               </div>
             </div>
           </div>
+          </div>
         </section>
 
         <section className="dash-card">
@@ -622,6 +686,8 @@ export function Dashboard() {
               Máy & thiết bị
             </button>
           </header>
+          {mobileToggle("oee", "hiệu suất máy OEE")}
+          <div id="dash-block-oee" className={`dash-collapsible${openBlocks.oee ? " open" : ""}`}>
           <div className="dash-table-wrap">
             <table className="dash-table ceo-oee-table">
               <thead>
@@ -668,6 +734,7 @@ export function Dashboard() {
               </tbody>
             </table>
           </div>
+          </div>
         </section>
       </div>
 
@@ -699,7 +766,10 @@ export function Dashboard() {
             </div>
           </div>
         </header>
-        <PlanActualBars data={chartData} height={260} />
+        {mobileToggle("history", "xu hướng sản lượng")}
+        <div id="dash-block-history" className={`dash-collapsible${openBlocks.history ? " open" : ""}`}>
+          <PlanActualBars data={chartData} height={260} />
+        </div>
       </section>
     </div>
   );

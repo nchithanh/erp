@@ -38,6 +38,17 @@ export function lotsForProduct(productId: string) {
   return lots.filter((l) => l.sku === productId);
 }
 
+export function tpLotsForOrderItem(orderId: string, productId: string) {
+  return lots.filter(
+    (l) => l.warehouse === "tp" && l.sku === productId && (!l.po || l.po === orderId),
+  );
+}
+
+export function lotsForOrder(orderId: string, productIds: string[]) {
+  const ids = new Set(productIds);
+  return lots.filter((l) => ids.has(l.sku) && (!l.po || l.po === orderId));
+}
+
 export function pct(part: number, whole: number) {
   if (!whole) return "0%";
   return `${Math.round((part / whole) * 100)}%`;

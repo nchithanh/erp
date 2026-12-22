@@ -19,6 +19,7 @@ import {
   pct,
   relatedMaterials,
   relatedSuppliers,
+  tpLotsForOrderItem,
 } from "@/lib/relations";
 import { ROLES } from "@/lib/roles";
 import {
@@ -33,6 +34,7 @@ import {
   dataEntries,
   debts,
   defects,
+  deliveryRecords,
   designs,
   documents,
   formatVnd,
@@ -43,6 +45,10 @@ import {
   materialSpec,
   materials,
   notices,
+  orderItemsList,
+  orderProductIds,
+  orderProductsFull,
+  orderProductsLabel,
   orders,
   productName,
   products,
@@ -97,6 +103,12 @@ function orderCustomerName(po: string) {
   return order ? customerName(order.customerId) : "—";
 }
 
+function orderProductsExport(order: (typeof orders)[number]) {
+  return orderItemsList(order)
+    .map((item) => `${item.id} · ${item.productId} · ${productName(item.productId)} · ${formatViNumber(item.qtyKg)} kg`)
+    .join("; ");
+}
+
 function materialLabel(sku: string) {
   const mat = materials.find((m) => m.id === sku);
   return mat ? `${mat.id} · ${mat.name}` : sku;
@@ -118,9 +130,11 @@ const LSX_STAGE_VALUE: Record<string, StageId> = {
 
 function stagesForPo(po: string) {
   const order = orders.find((o) => o.id === po);
-  const product = order ? products.find((p) => p.id === order.productId) : undefined;
+  const hasPrint = order
+    ? orderProductIds(order).some((id) => products.find((p) => p.id === id)?.print)
+    : true;
   const stages = ["Thổi", "Chia cuộn / Xếp"];
-  if (!product || product.print) stages.push("In (nếu có)");
+  if (hasPrint) stages.push("In (nếu có)");
   stages.push("Cắt");
   return stages;
 }
@@ -141,7 +155,7 @@ function CreateLsxAction() {
             .filter((o) => o.status !== "Đã giao")
             .map((o) => ({
               value: o.id,
-              label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}`,
+              label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}`,
             })),
         },
         {
@@ -151,7 +165,7 @@ function CreateLsxAction() {
           section: "Lệnh & công đoạn",
           options: (v) => stagesForPo(v.po),
           dependsOn: ["po"],
-          hint: "Công đoạn In chỉ hiện khi mặt hàng của PO có yêu cầu in.",
+          hint: "Công đoạn In chỉ hiện khi có ít nhất một mặt hàng của PO yêu cầu in.",
         },
         {
           name: "machine",
@@ -196,16 +210,19 @@ function CreateLsxAction() {
         return errs;
       }}
       summary={(v) => {
-        const product = products.find((p) => p.id === orders.find((o) => o.id === v.po)?.productId);
-        const plan = parseViNumber(v.planKg);
         const po = orders.find((o) => o.id === v.po);
         if (!po) return null;
+        const poProducts = orderProductIds(po)
+          .map((id) => products.find((p) => p.id === id))
+          .filter((p): p is (typeof products)[number] => Boolean(p));
+        const print = poProducts.some((p) => p.print);
+        const plan = parseViNumber(v.planKg);
         const over = plan !== null && plan > po.qtyKg;
         return (
           <>
             <div className="summary-row">
               <span>Mặt hàng / in ấn</span>
-              <strong>{product ? `${product.name} · ${product.print ? "có in" : "không in"}` : "—"}</strong>
+              <strong>{poProducts.length > 0 ? `${orderProductsLabel(po)} · ${print ? "có in" : "không in"}` : "—"}</strong>
             </div>
             <div className="summary-row">
               <span>Kế hoạch / SL theo PO</span>
@@ -213,8 +230,8 @@ function CreateLsxAction() {
                 {plan !== null ? `${formatViNumber(plan)} kg` : "—"} / {formatViNumber(po.qtyKg)} kg
               </span>
             </div>
-            {product && !product.print ? (
-              <div className="summary-warn">Sản phẩm không in — không tạo lệnh công đoạn In.</div>
+            {poProducts.length > 0 && !print ? (
+              <div className="summary-warn">Các mặt hàng của PO không in — không tạo lệnh công đoạn In.</div>
             ) : null}
             {over ? (
               <div className="summary-warn">Sản lượng kế hoạch vượt sản lượng PO — kiểm tra lại nếu không phải chia bù.</div>
@@ -405,12 +422,13 @@ function TasksTable() {
       ]}
       columns={[
         { key: "id", label: "Mã" },
-        { key: "title", label: "Việc" },
-        { key: "owner", label: "Phụ trách" },
-        { key: "due", label: "Hạn" },
+        { key: "title", label: "Việc", priority: "secondary" },
+        { key: "owner", label: "Phụ trách", priority: "secondary" },
+        { key: "due", label: "Hạn", priority: "secondary" },
         {
           key: "tone",
           label: "Mức",
+          priority: "primary",
           render: (r) => <Badge tone={r.tone as Tone}>{TASK_LEVEL[String(r.tone)] ?? String(r.tone)}</Badge>,
         },
       ]}
@@ -511,6 +529,13 @@ export function CustomerDetail({ id }: { id: string }) {
   const cDebts = debts.filter((d) => d.customerId === id);
   const cDesigns = designs.filter((d) => poIds.has(d.po));
   const credit = customerCredit(id);
+  const productCounts = new Map<string, number>();
+  for (const o of pos) for (const it of orderItemsList(o)) productCounts.set(it.productId, (productCounts.get(it.productId) ?? 0) + 1);
+  const frequentProducts = [...productCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([pid]) => productName(pid))
+    .join(", ");
 
   return (
     <>
@@ -545,6 +570,9 @@ export function CustomerDetail({ id }: { id: string }) {
               fields={[
                 { name: "contact", label: "Người liên hệ", defaultValue: c.contact },
                 { name: "phone", label: "Điện thoại", defaultValue: c.phone },
+                { name: "email", label: "Email", defaultValue: c.email },
+                { name: "taxCode", label: "Mã số thuế", defaultValue: c.taxCode },
+                { name: "address", label: "Địa chỉ giao hàng", defaultValue: c.address },
                 { name: "city", label: "Khu vực", defaultValue: c.city },
                 { name: "note", label: "Ghi chú", type: "textarea" },
               ]}
@@ -559,6 +587,14 @@ export function CustomerDetail({ id }: { id: string }) {
           <div>
             <dt>Điện thoại</dt>
             <dd className="tabular">{c.phone}</dd>
+          </div>
+          <div>
+            <dt>Email</dt>
+            <dd>{c.email}</dd>
+          </div>
+          <div>
+            <dt>Mã số thuế</dt>
+            <dd className="tabular">{c.taxCode}</dd>
           </div>
           <div>
             <dt>Khu vực</dt>
@@ -632,12 +668,24 @@ export function CustomerDetail({ id }: { id: string }) {
                     <dd className="tabular">{c.phone}</dd>
                   </div>
                   <div>
+                    <dt>Email</dt>
+                    <dd>{c.email}</dd>
+                  </div>
+                  <div>
+                    <dt>Mã số thuế</dt>
+                    <dd className="tabular">{c.taxCode}</dd>
+                  </div>
+                  <div>
                     <dt>Khu vực</dt>
                     <dd>{c.city}</dd>
                   </div>
                   <div>
+                    <dt>Địa chỉ giao hàng</dt>
+                    <dd>{c.address}</dd>
+                  </div>
+                  <div>
                     <dt>Mặt hàng thường đặt</dt>
-                    <dd>{[...new Set(pos.map((o) => productName(o.productId)))].slice(0, 3).join(", ") || "—"}</dd>
+                    <dd>{frequentProducts || "—"}</dd>
                   </div>
                 </dl>
               </div>
@@ -692,7 +740,12 @@ export function CustomerDetail({ id }: { id: string }) {
                     <button key="id" type="button" className="btn-ghost" onClick={() => go(`#/don-hang/${o.id}`)}>
                       {o.id}
                     </button>,
-                    productName(o.productId),
+                    <div key="product">
+                      <span>{orderProductsLabel(o)}</span>
+                      {orderItemsList(o).length > 1 ? (
+                        <small className="ceo-cell-sub">{orderItemsList(o).length} dòng hàng</small>
+                      ) : null}
+                    </div>,
                     <span key="qty" className="tabular">
                       {o.qtyKg}
                     </span>,
@@ -801,18 +854,22 @@ export function OrdersPage() {
   const overdue = orders.filter((o) => orderDueState(o).label === "Quá hạn").length;
   const tableRows = orders.map((o) => {
     const h = handoffForPo(o.id);
+    const items = orderItemsList(o);
     return {
       ...o,
       handoffOwner: h?.owner ?? "—",
       nextAction: h?.nextAction ?? "—",
       blocker: h?.blocker ?? "",
+      productLabel: orderProductsFull(o),
+      productExport: orderProductsExport(o),
+      itemCount: items.length,
     };
   });
   return (
     <>
       <Head
         title="Hồ sơ đơn hàng"
-        desc="Nhiều mặt hàng / sample theo khảo sát. Bản demo lưu 1 mặt hàng trên mỗi PO — cần mở rộng mô hình dữ liệu cho đơn nhiều mặt hàng. Cảnh báo hạn: sắp đến, quá hạn, chưa đến."
+        desc="Đơn hàng nhiều mặt hàng: mỗi PO gồm một hay nhiều dòng hàng với khối lượng, đơn giá, lô và tiến độ giao riêng. Cảnh báo hạn: sắp đến, quá hạn, chưa đến."
         actions={
           <ActionButton
             label="Tạo đơn hàng"
@@ -824,29 +881,78 @@ export function OrdersPage() {
                 name: "qty",
                 label: "Sản lượng",
                 unit: "kg",
-                section: "Giao hàng",
+                section: "Khách hàng & mặt hàng",
                 placeholder: "VD 1.200",
-                hint: "Tổng khối lượng theo PO, đơn vị kg.",
+                hint: "Khối lượng dòng hàng thứ nhất, đơn vị kg.",
+              },
+              {
+                name: "product2",
+                label: "Mặt hàng 2 (nếu có)",
+                type: "select",
+                section: "Khách hàng & mặt hàng",
+                optional: true,
+                defaultValue: "",
+                options: [
+                  { value: "", label: "— Không thêm mặt hàng —" },
+                  ...products.map((p) => ({ value: p.id, label: `${p.id} · ${p.name}` })),
+                ],
+                hint: "Chọn mặt hàng thứ hai để tạo đơn nhiều mặt hàng; để trống nếu đơn 1 mặt hàng.",
+              },
+              {
+                name: "qty2",
+                label: "Sản lượng mặt hàng 2",
+                unit: "kg",
+                section: "Khách hàng & mặt hàng",
+                conditional: true,
+                placeholder: "VD 300",
+                hint: "Bắt buộc khi chọn mặt hàng 2; bỏ trống nếu đơn 1 mặt hàng.",
               },
               { name: "due", label: "Hạn giao", type: "date", section: "Giao hàng", hint: `Ngày demo: ${fmtDate(DEMO_TODAY)}.` },
               { name: "note", label: "Ghi chú", type: "textarea", section: "Ghi chú" },
             ]}
             validate={(v) => {
               const errs: Record<string, string> = {};
+              const pid = String(v.product ?? "").split(" · ")[0];
+              const pid2 = String(v.product2 ?? "").split(" · ")[0];
               const qty = parseViNumber(v.qty);
+              const qty2 = parseViNumber(v.qty2);
               if (v.qty && (qty === null || qty <= 0)) errs.qty = "Sản lượng phải là số lớn hơn 0 kg.";
+              if (!v.qty.trim()) errs.qty = "Nhập sản lượng dòng hàng thứ nhất (kg).";
               if (v.due && v.due < DEMO_TODAY) errs.due = `Hạn giao không được trước ngày demo ${fmtDate(DEMO_TODAY)}.`;
+              if (pid2) {
+                if (pid && pid2 === pid) errs.product2 = "Mặt hàng 2 phải khác mặt hàng 1 (gộp số lượng vào một dòng nếu cùng mã).";
+                if (!v.qty2.trim()) errs.qty2 = "Nhập sản lượng cho mặt hàng 2 (kg).";
+                else if (qty2 === null || qty2 <= 0) errs.qty2 = "Sản lượng mặt hàng 2 phải là số lớn hơn 0 kg.";
+              } else if (v.qty2.trim()) {
+                errs.product2 = "Chọn mặt hàng 2 tương ứng hoặc xóa sản lượng mặt hàng 2.";
+              }
               return errs;
             }}
             summary={(v) => {
               const pid = String(v.product ?? "").split(" · ")[0];
+              const pid2 = String(v.product2 ?? "").split(" · ")[0];
               const qty = parseViNumber(v.qty);
+              const qty2 = parseViNumber(v.qty2);
               if (!pid || qty === null || qty <= 0) return null;
+              const lines: { pid: string; qty: number }[] = [{ pid, qty }];
+              if (pid2 && qty2 !== null && qty2 > 0) lines.push({ pid: pid2, qty: qty2 });
+              const totalQty = lines.reduce((sum, line) => sum + line.qty, 0);
+              const totalValue = lines.reduce((sum, line) => sum + line.qty * productUnitPrice(line.pid), 0);
               return (
                 <>
                   <div className="summary-row">
+                    <span>Dòng hàng</span>
+                    <span>
+                      {lines.map((line) => `${line.pid} · ${formatViNumber(line.qty)} kg`).join(" + ")}
+                    </span>
+                  </div>
+                  <div className="summary-row">
+                    <span>Tổng sản lượng</span>
+                    <span>{formatViNumber(totalQty)} kg</span>
+                  </div>
+                  <div className="summary-row">
                     <span>Giá trị đơn dự kiến (giá demo)</span>
-                    <strong>{formatVnd(qty * productUnitPrice(pid))}</strong>
+                    <strong>{formatVnd(totalValue)}</strong>
                   </div>
                   <div className="summary-row">
                     <span>Sau khi lưu</span>
@@ -886,9 +992,9 @@ export function OrdersPage() {
       />
       <DataTable
         rows={tableRows as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "productId", "customerId", "stage", "status", "due", "sales", "nextAction", "handoffOwner"]}
+        searchKeys={["id", "productId", "productLabel", "productExport", "customerId", "stage", "status", "due", "sales", "nextAction", "handoffOwner"]}
         searchText={(r) =>
-          `${customerName(String(r.customerId))} ${productName(String(r.productId))} ${String(r.id)} ${String(r.nextAction)}`
+          `${customerName(String(r.customerId))} ${String(r.productExport ?? productName(String(r.productId)))} ${String(r.id)} ${String(r.nextAction)}`
         }
         presetFilter={preset}
         filters={[
@@ -910,19 +1016,27 @@ export function OrdersPage() {
           {
             key: "customerId",
             label: "Khách",
+            priority: "secondary",
             render: (r) => customerName(String(r.customerId)),
             exportValue: (r) => `${String(r.customerId)} · ${customerName(String(r.customerId))}`,
           },
           {
             key: "productId",
             label: "Mặt hàng",
-            render: (r) => productName(String(r.productId)),
-            exportValue: (r) => `${String(r.productId)} · ${productName(String(r.productId))}`,
+            priority: "secondary",
+            render: (r) => (
+              <>
+                <span>{String(r.productLabel ?? productName(String(r.productId)))}</span>
+                {Number(r.itemCount ?? 1) > 1 ? <small className="ceo-cell-sub">{String(r.itemCount)} dòng hàng</small> : null}
+              </>
+            ),
+            exportValue: (r) => String(r.productExport ?? `${String(r.productId)} · ${productName(String(r.productId))}`),
           },
-          { key: "qtyKg", label: "SL (kg)", align: "right" },
+          { key: "qtyKg", label: "SL (kg)", align: "right", priority: "secondary" },
           {
             key: "due",
             label: "Hạn giao",
+            priority: "secondary",
             render: (r) => {
               const state = orderDueState({ status: String(r.status), dueTone: String(r.dueTone) });
               return (
@@ -951,7 +1065,7 @@ export function OrdersPage() {
             ),
             exportValue: (r) => `${String(r.nextAction ?? "")} (${String(r.handoffOwner ?? "")})`,
           },
-          { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
+          { key: "status", label: "TT", priority: "primary", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
         storageKey="orders"
         exportName="don-hang"
@@ -1030,11 +1144,17 @@ export function DeliveryPage() {
   const upcomingCount = orders.filter((o) => orderDueState(o).label === "Sắp đến hạn").length;
   const normalCount = orders.filter((o) => orderDueState(o).label === "Còn hạn").length;
   const deliveredCount = orders.filter((o) => o.status === "Đã giao").length;
+  const tableRows = orders.map((o) => ({
+    ...o,
+    productLabel: orderProductsFull(o),
+    productExport: orderProductsExport(o),
+    itemCount: orderItemsList(o).length,
+  }));
   return (
     <>
       <Head
         title="Tiến độ giao hàng"
-        desc="Gắn hạn PO với công đoạn hiện tại. Cảnh báo: chưa đến hạn, sắp đến hạn, đã quá hạn."
+        desc="Gắn hạn PO với công đoạn hiện tại; đơn nhiều mặt hàng ghi nhận giao theo từng dòng hàng và lô TP. Cảnh báo: chưa đến hạn, sắp đến hạn, đã quá hạn."
         actions={
           <ActionButton
             label="Ghi nhận giao hàng"
@@ -1049,8 +1169,30 @@ export function DeliveryPage() {
                   .filter((o) => o.status !== "Đã giao")
                   .map((o) => ({
                     value: o.id,
-                    label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}`,
+                    label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}`,
                   })),
+              },
+              {
+                name: "item",
+                label: "Dòng hàng",
+                type: "select",
+                section: "Đơn hàng & chuyến giao",
+                dependsOn: ["po"],
+                options: (v) => {
+                  const o = orders.find((x) => x.id === v.po);
+                  if (!o) return [];
+                  return orderItemsList(o).map((item) => ({
+                    value: item.id,
+                    label: `${item.id} · ${productName(item.productId)} · ${fmtNum(item.qtyKg)} kg`,
+                  }));
+                },
+                placeholder: "Chọn dòng hàng…",
+                hint: (v) => {
+                  const o = orders.find((x) => x.id === v.po);
+                  return o && orderItemsList(o).length > 1
+                    ? "Đơn nhiều mặt hàng: chọn dòng hàng để lọc lô TP và kiểm sản lượng theo dòng."
+                    : "Đơn một mặt hàng: dòng hàng mặc định theo PO.";
+                },
               },
               {
                 name: "lot",
@@ -1058,19 +1200,27 @@ export function DeliveryPage() {
                 type: "select",
                 section: "Đơn hàng & chuyến giao",
                 defaultValue: "",
-                placeholder: "Chọn lô thành phẩm…",
-                options: (v) =>
-                  lots
-                    .filter((l) => {
-                      const o = orders.find((x) => x.id === v.po);
-                      return o ? l.sku === o.productId && l.warehouse === "tp" : false;
-                    })
-                    .map((l) => ({
-                      value: l.id,
-                      label: `${l.id} · ${formatViNumber(l.qty)} ${l.unit} · ${l.status}`,
-                    })),
-                dependsOn: ["po"],
-                hint: "Chỉ lô thành phẩm Đã QC đạt mới được ghi nhận giao hàng.",
+                placeholder: (v) => {
+                  const o = orders.find((x) => x.id === v.po);
+                  if (!o) return "Chọn lô thành phẩm…";
+                  const items = orderItemsList(o);
+                  const item = items.find((it) => it.id === v.item) ?? items[0];
+                  return tpLotsForOrderItem(o.id, item.productId).length > 0
+                    ? "Chọn lô thành phẩm…"
+                    : `Chưa có lô thành phẩm cho ${productName(item.productId)}`;
+                },
+                options: (v) => {
+                  const o = orders.find((x) => x.id === v.po);
+                  if (!o) return [];
+                  const items = orderItemsList(o);
+                  const item = items.find((it) => it.id === v.item) ?? items[0];
+                  return tpLotsForOrderItem(o.id, item.productId).map((l) => ({
+                    value: l.id,
+                    label: `${l.id} · ${formatViNumber(l.qty)} ${l.unit} · ${l.status}`,
+                  }));
+                },
+                dependsOn: ["po", "item"],
+                hint: "Chỉ lô thành phẩm Đã QC đạt của dòng hàng mới được ghi nhận giao hàng.",
               },
               { name: "date", label: "Ngày giao", type: "date", section: "Đơn hàng & chuyến giao", defaultValue: DEMO_TODAY },
               {
@@ -1080,11 +1230,23 @@ export function DeliveryPage() {
                 section: "Đơn hàng & chuyến giao",
                 placeholder: (v) => {
                   const o = orders.find((x) => x.id === v.po);
-                  return o ? `VD ${fmtNum(o.qtyKg)} kg` : "Nhập số lượng giao";
+                  if (!o) return "Nhập số lượng giao";
+                  const items = orderItemsList(o);
+                  const item = items.find((it) => it.id === v.item) ?? items[0];
+                  return `VD ${fmtNum(item.qtyKg)} kg`;
                 },
                 hint: (v) => {
                   const o = orders.find((x) => x.id === v.po);
-                  return o ? `Sản lượng PO: ${fmtNum(o.qtyKg)} kg · Hạn giao ${fmtDate(o.due)}.` : "Đơn vị kg.";
+                  if (!o) return "Đơn vị kg.";
+                  const items = orderItemsList(o);
+                  const item = items.find((it) => it.id === v.item) ?? items[0];
+                  if (items.length > 1) {
+                    const delivered = deliveryRecords
+                      .filter((d) => d.po === o.id && d.itemId === item.id)
+                      .reduce((sum, d) => sum + d.qtyKg, 0);
+                    return `Dòng ${productName(item.productId)}: ${fmtNum(item.qtyKg)} kg · đã giao ${fmtNum(delivered)} kg · còn ${fmtNum(Math.max(0, item.qtyKg - delivered))} kg · Hạn giao ${fmtDate(o.due)}.`;
+                  }
+                  return `Sản lượng PO: ${fmtNum(o.qtyKg)} kg · Hạn giao ${fmtDate(o.due)}.`;
                 },
               },
               { name: "receiver", label: "Người nhận / xe", section: "Đơn hàng & chuyến giao", required: true, hint: "Ghi tên người nhận và biển số xe / chuyến." },
@@ -1095,31 +1257,61 @@ export function DeliveryPage() {
               const order = orders.find((o) => o.id === v.po);
               const qty = parseViNumber(v.qty);
               if (v.qty && (qty === null || qty <= 0)) errs.qty = "Số lượng giao phải là số lớn hơn 0 kg.";
-              if (qty !== null && order && qty > order.qtyKg) {
-                errs.qty = `Vượt sản lượng PO (${fmtNum(order.qtyKg)} kg).`;
+              if (!order) return errs;
+              const items = orderItemsList(order);
+              const multi = items.length > 1;
+              const item = items.find((it) => it.id === v.item) ?? items[0];
+              const delivered = deliveryRecords
+                .filter((d) => d.po === order.id && d.itemId === item.id)
+                .reduce((sum, d) => sum + d.qtyKg, 0);
+              const remaining = Math.max(0, item.qtyKg - delivered);
+              if (remaining <= 0) {
+                errs.qty = multi
+                  ? `Dòng ${item.productId} đã giao đủ ${fmtNum(item.qtyKg)} kg.`
+                  : `PO đã giao đủ ${fmtNum(order.qtyKg)} kg.`;
+              } else if (qty !== null && qty > remaining) {
+                errs.qty = multi
+                  ? `Vượt sản lượng còn lại của dòng ${item.productId} (${fmtNum(remaining)} kg).`
+                  : `Vượt sản lượng PO (${fmtNum(order.qtyKg)} kg).`;
               }
-              const lot = lots.find((l) => l.id === v.lot);
-              if (v.po && v.lot && lot && lot.status !== "Đã QC đạt") {
+              const itemLots = tpLotsForOrderItem(order.id, item.productId);
+              const lot = itemLots.find((l) => l.id === v.lot);
+              if (v.po && v.lot && !lot) {
+                errs.lot = multi
+                  ? `Lô TP không thuộc dòng hàng ${item.productId}.`
+                  : "Lô TP không thuộc mặt hàng của PO.";
+              } else if (v.po && v.lot && lot && lot.status !== "Đã QC đạt") {
                 errs.lot = `Lô ${lot.id} chưa đạt QC (${lot.status}) — cần QC đạt và nhập kho TP trước khi giao.`;
               }
               return errs;
             }}
             summary={(v) => {
               const order = orders.find((o) => o.id === v.po);
-              const lot = lots.find((l) => l.id === v.lot);
               if (!order) return null;
+              const items = orderItemsList(order);
+              const multi = items.length > 1;
+              const item = items.find((it) => it.id === v.item) ?? items[0];
+              const itemLots = tpLotsForOrderItem(order.id, item.productId);
+              const lot = itemLots.find((l) => l.id === v.lot);
+              const qty = parseViNumber(v.qty);
+              const itemDelivered = deliveryRecords
+                .filter((d) => d.po === order.id && d.itemId === item.id)
+                .reduce((sum, d) => sum + d.qtyKg, 0);
+              const remaining = Math.max(0, item.qtyKg - itemDelivered);
               if (!lot) {
-                const tp = lots.filter((l) => l.sku === order.productId && l.warehouse === "tp");
-                if (tp.length === 0) {
+                if (itemLots.length === 0) {
                   return (
-                    <div className="summary-error">Chưa có lô thành phẩm cho mặt hàng này trong dữ liệu demo.</div>
+                    <div className="summary-row summary-error">
+                      <span>{multi ? `Dòng ${productName(item.productId)}` : "Mặt hàng"}</span>
+                      <span>Chưa có lô thành phẩm cho mặt hàng này trong dữ liệu demo.</span>
+                    </div>
                   );
                 }
-                if (tp.every((l) => l.status !== "Đã QC đạt")) {
+                if (itemLots.every((l) => l.status !== "Đã QC đạt")) {
                   return (
                     <div className="summary-row summary-error">
                       <span>Điều kiện giao</span>
-                      <span>Chưa có lô TP đạt QC — hiện có: {tp.map((l) => `${l.id} (${l.status})`).join("; ")}.</span>
+                      <span>Chưa có lô TP đạt QC — hiện có: {itemLots.map((l) => `${l.id} (${l.status})`).join("; ")}.</span>
                     </div>
                   );
                 }
@@ -1127,6 +1319,14 @@ export function DeliveryPage() {
               }
               return (
                 <>
+                  {multi ? (
+                    <div className="summary-row">
+                      <span>Dòng hàng</span>
+                      <span>
+                        {item.id} · {productName(item.productId)}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="summary-row">
                     <span>Lô TP</span>
                     <span>
@@ -1137,6 +1337,16 @@ export function DeliveryPage() {
                     <span>Điều kiện giao</span>
                     <strong>{lot.status === "Đã QC đạt" ? "Đạt QC — đủ điều kiện giao" : `Chưa đạt: ${lot.status}`}</strong>
                   </div>
+                  {qty !== null && qty > 0 ? (
+                    <div className={`summary-row${qty > remaining || qty > lot.qty ? " summary-warn" : ""}`}>
+                      <span>Số lượng giao</span>
+                      <span>
+                        {formatViNumber(qty)} / {formatViNumber(item.qtyKg)} kg ({item.qtyKg > 0 ? Math.round((qty / item.qtyKg) * 100) : 0}%)
+                        {multi ? ` · đã giao ${formatViNumber(itemDelivered)} kg · còn ${formatViNumber(remaining)} kg` : ""} · tồn
+                        lô {formatViNumber(lot.qty)} {lot.unit}
+                      </span>
+                    </div>
+                  ) : null}
                 </>
               );
             }}
@@ -1176,10 +1386,10 @@ export function DeliveryPage() {
         ]}
       />
       <DataTable
-        rows={orders as unknown as Record<string, unknown>[]}
-        searchKeys={["id", "customerId", "productId", "stage", "status", "due"]}
+        rows={tableRows as unknown as Record<string, unknown>[]}
+        searchKeys={["id", "customerId", "productId", "productLabel", "productExport", "stage", "status", "due"]}
         searchText={(r) =>
-          `${customerName(String(r.customerId))} ${productName(String(r.productId))} ${String(r.id)}`
+          `${customerName(String(r.customerId))} ${String(r.productExport ?? productName(String(r.productId)))} ${String(r.id)}`
         }
         presetFilter={preset}
         filters={[
@@ -1201,19 +1411,27 @@ export function DeliveryPage() {
           {
             key: "customerId",
             label: "Khách",
+            priority: "secondary",
             render: (r) => customerName(String(r.customerId)),
             exportValue: (r) => `${String(r.customerId)} · ${customerName(String(r.customerId))}`,
           },
           {
             key: "productId",
             label: "Mặt hàng",
-            render: (r) => productName(String(r.productId)),
-            exportValue: (r) => `${String(r.productId)} · ${productName(String(r.productId))}`,
+            priority: "secondary",
+            render: (r) => (
+              <>
+                <span>{String(r.productLabel ?? productName(String(r.productId)))}</span>
+                {Number(r.itemCount ?? 1) > 1 ? <small className="ceo-cell-sub">{String(r.itemCount)} dòng hàng</small> : null}
+              </>
+            ),
+            exportValue: (r) => String(r.productExport ?? `${String(r.productId)} · ${productName(String(r.productId))}`),
           },
-          { key: "qtyKg", label: "SL (kg)", align: "right" },
+          { key: "qtyKg", label: "SL (kg)", align: "right", priority: "secondary" },
           {
             key: "due",
             label: "Hạn",
+            priority: "secondary",
             render: (r) => {
               const state = orderDueState({ status: String(r.status), dueTone: String(r.dueTone) });
               return (
@@ -1227,7 +1445,7 @@ export function DeliveryPage() {
             },
           },
           { key: "stage", label: "Đang ở" },
-          { key: "status", label: "TT đơn", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
+          { key: "status", label: "TT đơn", priority: "primary", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
         ]}
         storageKey="delivery"
         exportName="giao-hang"
@@ -1337,7 +1555,13 @@ export function DesignPage({ id }: { id?: string }) {
     const product = products.find((p) => p.id === d.productId);
     const samePoDesigns = designs.filter((x) => x.po === d.po);
     const poLsx = workOrders.filter((w) => w.po === d.po);
-    const entry = dataEntries.find((e) => e.po === d.po);
+    const entry =
+      dataEntries.find(
+        (e) => e.po === d.po && (d.itemId ? e.itemId === d.itemId : e.productId === d.productId),
+      ) ?? dataEntries.find((e) => e.po === d.po);
+    const orderLine = order
+      ? orderItemsList(order).find((it) => (d.itemId ? it.id === d.itemId : it.productId === d.productId))
+      : undefined;
     const designDocs = documents.filter(
       (doc) =>
         doc.group.includes("Thiết kế") ||
@@ -1600,9 +1824,31 @@ export function DesignPage({ id }: { id?: string }) {
                       <dd>{customerName(order.customerId)}</dd>
                     </div>
                     <div>
-                      <dt>Sản lượng</dt>
-                      <dd className="tabular">{order.qtyKg} kg</dd>
+                      <dt>Mặt hàng trong PO</dt>
+                      <dd>{orderProductsLabel(order)}</dd>
                     </div>
+                    <div>
+                      <dt>Sản lượng PO</dt>
+                      <dd className="tabular">
+                        {order.qtyKg} kg
+                        {orderItemsList(order).length > 1 ? (
+                          <span className="ceo-cell-sub" style={{ display: "block" }}>
+                            {orderItemsList(order).length} dòng hàng
+                          </span>
+                        ) : null}
+                      </dd>
+                    </div>
+                    {orderLine ? (
+                      <div>
+                        <dt>Sản lượng dòng thiết kế</dt>
+                        <dd className="tabular">
+                          {orderLine.qtyKg} kg
+                          <span className="ceo-cell-sub" style={{ display: "block" }}>
+                            {orderLine.id}
+                          </span>
+                        </dd>
+                      </div>
+                    ) : null}
                     <div>
                       <dt>Hạn giao</dt>
                       <dd className="tabular">{fmtDate(order.due)}</dd>
@@ -1805,7 +2051,7 @@ export function DesignPage({ id }: { id?: string }) {
                 section: "Hồ sơ & PO",
                 options: orders.map((o) => ({
                   value: o.id,
-                  label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}`,
+                  label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}`,
                 })),
               },
               {
@@ -1816,11 +2062,11 @@ export function DesignPage({ id }: { id?: string }) {
                 options: (v) => {
                   const o = orders.find((x) => x.id === v.po);
                   return o
-                    ? [{ value: o.productId, label: `${o.productId} · ${productName(o.productId)}` }]
+                    ? orderProductIds(o).map((id) => ({ value: id, label: `${id} · ${productName(id)}` }))
                     : products.map((p) => ({ value: p.id, label: `${p.id} · ${p.name}` }));
                 },
                 dependsOn: ["po"],
-                hint: "Lấy theo mặt hàng của PO đã chọn.",
+                hint: "Lấy theo các mặt hàng của PO đã chọn.",
               },
               { name: "version", label: "Phiên bản", defaultValue: "v1", section: "Phiên bản & tài liệu", hint: "Tăng dần khi sửa thiết kế, VD v1 → v2." },
               { name: "doc", label: "Loại hồ sơ", type: "select", section: "Phiên bản & tài liệu", options: ["Mẫu thiết kế", "Biểu mẫu kỹ thuật", "Thông số trục in"] },
@@ -2125,7 +2371,7 @@ export function DataEntryPage() {
                   section: "Nguồn dữ liệu",
                   options: orders.map((o) => ({
                     value: o.id,
-                    label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}`,
+                    label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}`,
                   })),
                   hint: "Kế thừa PO + thiết kế đã duyệt của cùng đơn.",
                 },
@@ -2138,11 +2384,11 @@ export function DataEntryPage() {
                   options: (v) => {
                     const o = orders.find((x) => x.id === v.po);
                     return o
-                      ? [{ value: o.productId, label: `${o.productId} · ${productName(o.productId)}` }]
+                      ? orderProductIds(o).map((id) => ({ value: id, label: `${id} · ${productName(id)}` }))
                       : products.map((p) => ({ value: p.id, label: `${p.id} · ${p.name}` }));
                   },
                   dependsOn: ["po"],
-                  hint: "Lấy theo mặt hàng của PO đã chọn.",
+                  hint: "Lấy theo các mặt hàng của PO đã chọn.",
                 },
                 { name: "spec", label: "Quy cách / thông số chuẩn hóa", type: "textarea", section: "Thông số chuẩn hóa", hint: "Ghi rõ kích thước, độ dày, màu, đơn vị để tránh nhập sai khi sản xuất." },
                 { name: "status", label: "Trạng thái", type: "select", section: "Thông số chuẩn hóa", options: ["Chờ thiết kế duyệt", "Đang nhập liệu", "Đủ thông tin"] },
@@ -2227,7 +2473,7 @@ export function PurchasePage() {
                     v.type === "Theo PO"
                       ? orders
                           .filter((o) => o.status !== "Đã giao")
-                          .map((o) => ({ value: o.id, label: `${o.id} · ${productName(o.productId)}` }))
+                          .map((o) => ({ value: o.id, label: `${o.id} · ${orderProductsLabel(o)}` }))
                       : [{ value: "—", label: "Không áp dụng (mua dự trữ)" }],
                   dependsOn: ["type"],
                   hint: (v) => (v.type === "Theo PO" ? "Bắt buộc chọn PO khi mua theo PO." : "Mua dự trữ — không gắn PO."),
@@ -2278,7 +2524,7 @@ export function PurchasePage() {
                     v.type === "Theo PO"
                       ? orders
                           .filter((o) => o.status !== "Đã giao")
-                          .map((o) => ({ value: o.id, label: `${o.id} · ${productName(o.productId)}` }))
+                          .map((o) => ({ value: o.id, label: `${o.id} · ${orderProductsLabel(o)}` }))
                       : [{ value: "—", label: "Không áp dụng (mua dự trữ)" }],
                   dependsOn: ["type"],
                   hint: (v) => (v.type === "Theo PO" ? "Chọn PO phát sinh nhu cầu mua." : "Mua dự trữ — không gắn PO."),
@@ -2400,25 +2646,28 @@ function PlanTable({ presetFilter }: { presetFilter?: { key: string; value: stri
       ]}
       columns={[
         { key: "id", label: "LSX" },
-        { key: "po", label: "PO" },
+        { key: "po", label: "PO", priority: "secondary" },
         {
           key: "productId",
           label: "Mặt hàng",
+          priority: "secondary",
           render: (r) => productName(String(r.productId)),
           exportValue: (r) => `${String(r.productId)} · ${productName(String(r.productId))}`,
         },
         {
           key: "stage",
           label: "Công đoạn",
+          priority: "primary",
           render: (r) => STAGE_LABEL[r.stage as StageId],
           exportValue: (r) => STAGE_LABEL[r.stage as StageId] ?? String(r.stage),
         },
-        { key: "planKg", label: "KH (kg)", align: "right" },
-        { key: "actualKg", label: "TT (kg)", align: "right" },
+        { key: "planKg", label: "KH (kg)", align: "right", priority: "secondary" },
+        { key: "actualKg", label: "TT (kg)", align: "right", priority: "secondary" },
         {
           key: "progress",
           label: "Tiến độ",
           align: "right",
+          priority: "secondary",
           render: (r) => {
             const plan = Number(r.planKg) || 0;
             const actual = Number(r.actualKg) || 0;
@@ -2438,7 +2687,7 @@ function PlanTable({ presetFilter }: { presetFilter?: { key: string; value: stri
             );
           },
         },
-        { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
+        { key: "status", label: "TT", priority: "primary", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
       ]}
       storageKey="work-orders"
       exportName="lenh-san-xuat"
@@ -2967,11 +3216,18 @@ export function WorkOrderDetail({ id }: { id: string }) {
                       </div>
                       <div>
                         <dt>Mặt hàng</dt>
-                        <dd>{productName(order.productId)}</dd>
+                        <dd>{orderProductsLabel(order)}</dd>
                       </div>
                       <div>
                         <dt>Sản lượng PO</dt>
-                        <dd className="tabular">{order.qtyKg} kg</dd>
+                        <dd className="tabular">
+                          {order.qtyKg} kg
+                          {orderItemsList(order).length > 1 ? (
+                            <span className="ceo-cell-sub" style={{ display: "block" }}>
+                              {orderItemsList(order).length} dòng hàng
+                            </span>
+                          ) : null}
+                        </dd>
                       </div>
                       <div>
                         <dt>Hạn giao</dt>
@@ -3461,7 +3717,7 @@ export function MaterialNeedPage() {
                     { value: "—", label: "Bổ sung dự trữ (không gắn PO)" },
                     ...orders
                       .filter((o) => o.status !== "Đã giao")
-                      .map((o) => ({ value: o.id, label: `${o.id} · ${productName(o.productId)}` })),
+                      .map((o) => ({ value: o.id, label: `${o.id} · ${orderProductsLabel(o)}` })),
                   ],
                 },
                 {
@@ -4071,6 +4327,7 @@ export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" |
           {
             key: "sku",
             label: "Mã",
+            priority: "secondary",
             render: (r) => (
               <>
                 <span className="tabular">{String(r.sku)}</span>
@@ -4082,12 +4339,13 @@ export function WarehousePage({ kind }: { kind: "nvl" | "btp" | "tp" | "phieu" |
           {
             key: "warehouse",
             label: "Kho",
+            priority: "secondary",
             render: (r) => WAREHOUSE_LABEL[r.warehouse as Lot["warehouse"]] ?? String(r.warehouse),
             exportValue: (r) => WAREHOUSE_LABEL[r.warehouse as Lot["warehouse"]] ?? String(r.warehouse),
           },
-          { key: "qty", label: "SL", align: "right" },
+          { key: "qty", label: "SL", align: "right", priority: "secondary" },
           { key: "unit", label: "ĐVT" },
-          { key: "status", label: "TT", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
+          { key: "status", label: "TT", priority: "primary", render: (r) => <Badge tone={r.statusTone as never}>{String(r.status)}</Badge> },
           {
             key: "nextAction",
             label: "Bước tiếp",
@@ -4172,7 +4430,7 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
                     section: "Liên kết & công đoạn",
                     defaultValue: "",
                     placeholder: "Chọn PO…",
-                    options: orders.map((o) => ({ value: o.id, label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}` })),
+                    options: orders.map((o) => ({ value: o.id, label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}` })),
                   },
                   {
                     name: "stage",
@@ -4536,7 +4794,7 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
                 section: "Liên kết & điểm kiểm",
                 defaultValue: "",
                 placeholder: "Chọn PO…",
-                options: orders.map((o) => ({ value: o.id, label: `${o.id} · ${customerName(o.customerId)} · ${productName(o.productId)}` })),
+                options: orders.map((o) => ({ value: o.id, label: `${o.id} · ${customerName(o.customerId)} · ${orderProductsLabel(o)}` })),
               },
               {
                 name: "lot",
@@ -4550,8 +4808,9 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
                 dependsOn: ["po"],
                 options: (v) => {
                   const order = orders.find((o) => o.id === v.po);
+                  const ids = order ? orderProductIds(order) : [];
                   const list = order
-                    ? [...lots].sort((a, b) => Number(b.sku === order.productId) - Number(a.sku === order.productId))
+                    ? [...lots].sort((a, b) => Number(ids.includes(b.sku)) - Number(ids.includes(a.sku)))
                     : lots;
                   return [
                     { value: "", label: "— Không gắn lô —" },
@@ -4623,7 +4882,7 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
                     <span>Phiếu QC cho</span>
                     <strong>
                       {v.po}
-                      {order ? ` · ${productName(order.productId)}` : ""}
+                      {order ? ` · ${orderProductsLabel(order)}` : ""}
                     </strong>
                   </div>
                   <div className="summary-row">
@@ -4664,11 +4923,11 @@ export function QcPage({ view }: { view: "list" | "loi" | "xu-ly" | "truy-xuat" 
         ]}
         columns={[
           { key: "id", label: "Phiếu" },
-          { key: "po", label: "PO" },
-          { key: "lot", label: "Lô" },
-          { key: "stage", label: "Điểm kiểm" },
+          { key: "po", label: "PO", priority: "secondary" },
+          { key: "lot", label: "Lô", priority: "secondary" },
+          { key: "stage", label: "Điểm kiểm", priority: "secondary" },
           { key: "inspector", label: "Người kiểm" },
-          { key: "result", label: "KQ", render: (r) => <Badge tone={r.resultTone as never}>{String(r.result)}</Badge> },
+          { key: "result", label: "KQ", priority: "primary", render: (r) => <Badge tone={r.resultTone as never}>{String(r.result)}</Badge> },
           {
             key: "nextAction",
             label: "Bước tiếp",

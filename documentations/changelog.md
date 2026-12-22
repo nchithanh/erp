@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-22 — UI/UX responsive cho tablet & mobile (bảng dạng thẻ, dashboard gọn, vùng chạm 44px)
+
+- `DataTable`: thêm mức ưu tiên cột `primary` / `secondary` / `detail` (tự suy theo thứ tự cột và `status` / `statusTone`, khai báo tường minh cho bảng công việc, đơn hàng, giao hàng, kế hoạch/LSX, kho/lô, QC); ≤700px mặc định **dạng thẻ** (đầu thẻ thông tin chính, thân thẻ thông tin phụ, `details` “Thông tin thêm” gập được, cả thẻ bấm mở hồ sơ), ≤1024px ẩn cột `detail` và bảng thu gọn vừa khung; nút **Dạng bảng / Dạng thẻ** lưu theo phiên (`erp-daiaau:table-view`); card view dùng cùng pipeline tìm kiếm / lọc / sắp xếp / phân trang / xuất CSV; desktop ≥1025px giữ nguyên bảng đầy đủ
+- Dashboard mobile (≤700px): giữ **Cảnh báo vận hành** + **Đơn hàng cần chú ý** (5 đơn đầu, bảng đơn chuyển dạng thẻ có nhãn `data-label`); các khối Tổng quan sản xuất, Điểm nghẽn, Tồn kho & chất lượng, OEE, Xu hướng sản lượng mặc định gập, mở bằng nút “Xem chi tiết …” (`aria-expanded` / `aria-controls`), desktop/tablet vẫn hiển thị đầy đủ
+- Vùng chạm & biểu mẫu: nút thao tác / phân trang / tab / nav drawer / icon header / ô tìm kiếm / `SearchSelect` / ô nhập form đạt tối thiểu 44px trên cảm ứng hoặc ≤860px (dùng px tuyệt đối vì root font 14px); thành phần Hủy / Lưu trong hộp thoại form dính đáy màn hình trên ≤860px, có padding an toàn; bảng tablet/≤1024px cho phép xuống dòng nội dung vừa khung
+- Kiểm tra màu trạng thái: rà soát tone toàn app, thống nhất token ngữ nghĩa `danger` (quá hạn / không đạt), `warning` (sắp đến hạn / chờ xử lý), `success` (hoàn thành / đạt), `info` (đang chạy), `neutral` (còn hạn / bình thường); badge luôn có chữ, không chỉ dựa vào màu
+- Kiểm tra: `npx tsc --noEmit`, `npm run build`; quét 54 route ở 1440 / 1024 / 820 / 390 không tràn ngang, 0 lỗi console; QA trình duyệt 390 / 820 / 1440 cho card ↔ table, lưu lựa chọn theo phiên, dashboard mobile gập/mở + 5 đơn, modal giao hàng sticky footer, vùng chạm 44px; không thay đổi dữ liệu seed, luồng nghiệp vụ hay phân quyền
+
+## 2026-12-22 — Mở rộng mô hình đơn nhiều mặt hàng & làm giàu dữ liệu demo
+
+- Mở rộng mô hình dữ liệu đơn hàng: `Order.items: OrderItem[]` (dòng hàng có `id`, `productId`, `qtyKg`, `unitPrice`, `note`), giữ `productId` / `qtyKg` trên `Order` làm mặt hàng đầu và tổng sản lượng; bổ sung helper `orderItemsList`, `orderItemValue`, `orderValue`, `orderTotal`, `orderRemaining`, `orderProductsLabel`, `orderProductsFull`, `orderProductIds`; LSX, thiết kế, nhập liệu, lô, QC, giao hàng gắn `itemId` tùy chọn
+- Làm giàu seed: khách hàng có `email`, `taxCode`, `address`; PO nhiều mặt hàng mẫu PO-1030 (2 dòng), PO-1031 (3 dòng), PO-1032 (2 dòng) và các PO sinh thêm 1–3 dòng; lô TP / lô chờ QC, LSX, phiếu QC, hồ sơ thiết kế, nhập liệu, phiếu mua và lịch sử giao hàng (`deliveryRecords`) theo dòng hàng; giữ tương thích PO một mặt hàng cũ
+- UI đơn nhiều mặt hàng: danh sách đơn hàng / giao hàng / dashboard / tìm kiếm nhanh nhận diện mọi mặt hàng trong PO; tạo đơn minh họa hỗ trợ dòng hàng thứ 2 (validate trùng mặt hàng, sản lượng, tóm tắt dòng hàng + tổng); chi tiết PO có bảng mặt hàng, thông tin thương mại & thanh toán, lịch sử giao hàng, tổng hợp giao theo dòng và tab LSX / thiết kế / NVL & mua hàng / QC gắn dòng hàng
+- Giao hàng theo dòng: hộp thoại ghi nhận giao hàng ở chi tiết PO và `#/giao-hang` chọn dòng hàng, lọc lô TP theo `tpLotsForOrderItem`, kiểm sản lượng còn lại của dòng, chặn lô chưa QC đạt / sai dòng / vượt tồn lô, tóm tắt sản lượng & điều kiện QC; giữ nguyên validate luồng một mặt hàng
+- Làm giàu chi tiết: khách hàng thêm hồ sơ cập nhật email / MST / địa chỉ, địa chỉ giao hàng, mặt hàng thường đặt; mặt hàng thống kê đơn và sản lượng theo dòng hàng; hồ sơ thiết kế / lệnh SX / QC / mua hàng hiển thị nhãn đa mặt hàng, dòng hàng và sản lượng dòng; công đoạn In chỉ bật khi ít nhất một mặt hàng của PO cần in
+- Kiểm tra: `npx tsc --noEmit`, `npm run build`; quét 54 route ở 1440 / 820 / 390 không tràn ngang, 0 lỗi console; QA trình duyệt hộp thoại giao hàng đa dòng (chặn lô Chờ QC, lọc lô theo dòng), tạo đơn 2 dòng, tìm kiếm đơn theo mặt hàng thứ 2, chi tiết khách hàng / mặt hàng / đơn nhiều mặt hàng; ghi nhận giới hạn demo: chưa ghi backend, form tạo đơn tối đa 2 dòng hàng
+
 ## 2026-12-21 — Operational UX audit & improvement
 
 - Audit luồng vận hành trước khi sửa (tạo/sửa đơn, đơn nhiều mặt hàng, duyệt mẫu, lập LSX, báo cáo sản lượng, kho, QC, xử lý lỗi, truy xuất); ghi nhận P0/P1/P2 và giới hạn demo trong báo cáo, không thay đổi lịch sử công đoạn hay các luật nghiệp vụ xác nhận

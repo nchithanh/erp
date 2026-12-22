@@ -3817,7 +3817,7 @@ body {
 .dolphin-logo {
   border-radius: 4px;
   background: var(--dolphin-violet-soft);
-  border: 1px solid var(--dolphin-violet-border);
+  border: 0;
 }
 
 .dolphin-logo.sm {
@@ -6849,5 +6849,379 @@ button.dash-kpi.clickable:focus-visible {
 @media (max-width: 640px) {
   .handoff-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Responsive tables: tablet compact columns, mobile card view, touch targets */
+.dt-view-toggle {
+  display: none;
+  align-items: center;
+  gap: 0.32rem;
+  white-space: nowrap;
+}
+
+.dash-cell-val {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.dash-mobile-toggle {
+  display: none;
+}
+
+.dt-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(19rem, 1fr));
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+
+.dt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--erp-border);
+  border-radius: 6px;
+  background: var(--erp-surface);
+}
+
+.dt-card.row-click {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.dt-card.row-click:hover {
+  border-color: var(--erp-border-strong);
+  background: #fbfcfd;
+}
+
+.dt-card.row-click:focus-visible {
+  outline: 2px solid var(--erp-primary);
+  outline-offset: 1px;
+}
+
+.dt-card-head,
+.dt-card-body {
+  margin: 0;
+  min-width: 0;
+}
+
+.dt-card-head {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.55rem 0.9rem;
+}
+
+.dt-card-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.9rem;
+}
+
+.dt-card-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.dt-card-field dt {
+  font-size: 0.67rem;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+  color: var(--erp-muted);
+  line-height: 1.3;
+}
+
+.dt-card-field dd {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.38;
+  color: var(--erp-text);
+  overflow-wrap: anywhere;
+}
+
+.dt-card-head .dt-card-field dd {
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+
+.dt-card-more {
+  border-top: 1px dashed var(--erp-border);
+  padding-top: 0.3rem;
+}
+
+.dt-card-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 2.5rem;
+  cursor: pointer;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--erp-primary);
+  user-select: none;
+}
+
+.dt-card-more[open] > summary {
+  margin-bottom: 0.35rem;
+}
+
+.dt-card-more .dt-card-body {
+  padding-bottom: 0.25rem;
+}
+
+@media (max-width: 1024px) {
+  .dt-view-toggle {
+    display: inline-flex;
+  }
+  .dt-table .dt-col-detail {
+    display: none;
+  }
+  table.data.dt-table th,
+  table.data.dt-table td {
+    padding-left: 0.45rem;
+    padding-right: 0.45rem;
+    white-space: normal;
+  }
+  table.data.dt-table th:first-child,
+  table.data.dt-table td:first-child {
+    white-space: nowrap;
+  }
+  .dt-table .badge,
+  .dt-table .btn {
+    white-space: nowrap;
+  }
+  .dt-cards {
+    grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .dt-cards {
+    grid-template-columns: 1fr;
+    gap: 0.6rem;
+    padding: 0.55rem;
+  }
+  .dt-card {
+    padding: 0.8rem 0.85rem;
+    gap: 0.55rem;
+  }
+  .dt-card-body {
+    gap: 0.5rem 0.75rem;
+  }
+
+  .dash-mobile-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    width: 100%;
+    min-height: 44px;
+    margin: 0.1rem 0 0.15rem;
+    padding: 0 0.75rem;
+    border: 1px solid var(--erp-border);
+    border-radius: 4px;
+    background: #fff;
+    color: var(--erp-primary);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .dash-mobile-toggle svg {
+    flex: 0 0 auto;
+    transition: transform 0.15s ease;
+  }
+  .dash-mobile-toggle[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+  }
+  .dash-collapsible:not(.open) {
+    display: none;
+  }
+  .ceo-grid-2 {
+    gap: 0.6rem;
+    margin-bottom: 0.75rem;
+  }
+  .dash-card-head {
+    margin-bottom: 0.5rem;
+  }
+  .ceo-metric {
+    padding: 0.65rem;
+    min-height: 3.5rem;
+  }
+  .ceo-inv-grid {
+    gap: 0.55rem;
+  }
+
+  .ceo-order-table thead {
+    display: none;
+  }
+  .ceo-order-table,
+  .ceo-order-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .ceo-order-table tbody {
+    padding: 0.1rem 0;
+    background: transparent;
+  }
+  .ceo-order-table tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+    margin: 0.55rem 0.6rem;
+    padding: 0.65rem 0.75rem;
+    border: 1px solid var(--erp-border);
+    border-radius: 6px;
+    background: var(--erp-surface);
+  }
+  .ceo-order-table tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    height: auto;
+    padding: 0.26rem 0;
+    border: 0;
+    text-align: right;
+  }
+  .ceo-order-table tbody td::before {
+    content: attr(data-label);
+    flex: 0 0 38%;
+    padding-top: 0.08rem;
+    text-align: left;
+    font-size: 0.66rem;
+    font-weight: 600;
+    letter-spacing: 0.025em;
+    text-transform: uppercase;
+    color: var(--erp-muted);
+    line-height: 1.4;
+  }
+  .ceo-order-table tbody td > .dash-cell-val {
+    flex: 1 1 auto;
+    align-items: flex-end;
+    text-align: right;
+  }
+  .ceo-order-table tbody td > .dash-cell-val .dash-progress {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .btn,
+  .btn-primary,
+  .btn-ghost,
+  .btn-sm {
+    min-height: 44px;
+  }
+  .toolbar .btn {
+    height: auto;
+    min-height: 44px;
+  }
+  .page-btn,
+  .pager-nav .page-btn {
+    min-width: 44px;
+    height: 44px;
+  }
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .nav-sub .nav-link,
+  .attr-trigger {
+    min-height: 44px;
+  }
+  .sselect-trigger,
+  .sselect-toolbar .sselect-trigger,
+  .sselect-pager .sselect-trigger,
+  .dash-pill .sselect-trigger,
+  .dash-year .sselect-trigger,
+  .acc .panel.vantus-card .toolbar .sselect-trigger {
+    height: auto;
+    min-height: 44px;
+  }
+  .sselect-big .sselect-trigger {
+    min-height: 48px;
+  }
+  .sselect-option,
+  .menu-item {
+    min-height: 42px;
+  }
+  .sselect-search {
+    height: 42px;
+  }
+  .search-inline {
+    height: 44px;
+    min-height: 44px;
+  }
+  .search-inline input {
+    height: 40px;
+    min-height: 40px;
+  }
+  .search {
+    min-height: 44px;
+  }
+  .header .icon-btn,
+  .icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .login-check-main,
+  .login-quick,
+  .login-submit {
+    min-height: 44px;
+  }
+  .ceo-alert,
+  .ceo-metric,
+  .ceo-wh {
+    min-height: 44px;
+  }
+  .dt-card-more > summary {
+    min-height: 44px;
+  }
+  .field input,
+  .field select,
+  .field textarea {
+    min-height: 44px;
+  }
+  table.data th {
+    padding-top: 0.7rem;
+    padding-bottom: 0.7rem;
+  }
+  table.data td {
+    height: auto;
+    padding-top: 0.72rem;
+    padding-bottom: 0.72rem;
+  }
+}
+
+@media (max-width: 860px) {
+  .dialog.dialog-form {
+    padding-bottom: 0;
+  }
+  .dialog.dialog-form .dialog-form-body > .dialog-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    margin: 0.25rem -0.9rem 0;
+    padding: 0.65rem 0.9rem calc(0.65rem + env(safe-area-inset-bottom));
+    background: var(--erp-surface);
+    border-top: 1px solid var(--erp-border);
+    box-shadow: 0 -6px 14px rgba(16, 24, 40, 0.06);
+  }
+  .dialog.dialog-form .dialog-actions .btn,
+  .dialog.dialog-form .dialog-actions .btn-primary {
+    flex: 1 1 0;
+    min-height: 44px;
+  }
+  .dialog.dialog-form > .dialog-actions {
+    padding-bottom: 0.85rem;
   }
 }

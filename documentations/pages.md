@@ -35,5 +35,8 @@
 | `#/nhan-su` `#/phan-quyen` `#/phe-duyet` `#/nhat-ky` `#/cau-hinh` | Quản trị |
 
 - Chi tiết `#/don-hang/:id` và `#/lenh-san-xuat/:id`: thẻ **Bàn giao & bước tiếp theo** (bước hiện tại, bộ phận, việc tiếp theo + nút mở, điều kiện chuyển bước, vướng mắc, lịch sử gần nhất).
+- Đơn nhiều mặt hàng: chi tiết PO có bảng mặt hàng (số lượng, đơn giá, thành tiền, đã giao, ghi chú), thông tin thương mại & thanh toán, lịch sử giao hàng và tổng hợp giao theo dòng; ghi nhận giao hàng ở chi tiết PO và `#/giao-hang` chọn dòng hàng → lọc lô TP đúng dòng → kiểm sản lượng còn lại của dòng, chặn lô chưa QC đạt / vượt tồn lô / vượt sản lượng dòng.
+- Danh sách đơn hàng / giao hàng / dashboard / chi tiết khách hàng / chi tiết mặt hàng hiển thị nhãn đa mặt hàng và số dòng hàng; tìm kiếm đơn hàng khớp mọi mặt hàng trong PO; xuất CSV liệt kê đầy đủ dòng hàng.
 - Bảng đơn hàng / kho / QC: cột **Bước tiếp** kèm bộ phận phụ trách; lọc / sắp xếp / ẩn cột / xuất CSV giữ theo phiên.
 - `#/qc/truy-xuat`: chỉ tổng hợp phiếu QC theo PO + lô trong dữ liệu demo, chưa có phả hệ lô NVL → BTP → TP.
+- Bảng danh sách (`DataTable`) responsive: ≤700px tự hiển thị dạng thẻ (nhóm thông tin chính / phụ / “Thông tin thêm”), ≤1024px ẩn cột phụ `detail` và có nút chuyển Dạng bảng / Dạng thẻ; `#/` trên mobile giữ cảnh báo + tối đa 5 đơn cần chú ý, các khối phân tích phụ thu gọn có nút mở.

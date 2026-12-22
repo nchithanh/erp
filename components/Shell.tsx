@@ -8,7 +8,7 @@ import { NoticeItem } from "./ui";
 import { findNavLabel, navForRole } from "@/lib/nav";
 import { go } from "@/lib/hash";
 import { roleById } from "@/lib/roles";
-import { customers, lots, notices, orders, products } from "@/lib/seed";
+import { customers, lots, notices, orders, productName, products } from "@/lib/seed";
 import type { NavGroup, RoleId } from "@/lib/types";
 
 const SIDEBAR_KEY = "erp-daiaau-sidebar";
@@ -97,7 +97,9 @@ export function Shell({
     if (s.length < 2) return [];
     const out: { label: string; href: string }[] = [];
     for (const o of orders) {
-      if (o.id.toLowerCase().includes(s) || o.productId.toLowerCase().includes(s)) {
+      const itemProducts = (o.items ?? []).map((it) => `${it.productId} ${productName(it.productId)}`).join(" ");
+      const hay = `${o.id} ${o.productId} ${itemProducts}`.toLowerCase();
+      if (hay.includes(s)) {
         out.push({ label: `${o.id} · ${o.stage}`, href: `#/don-hang/${o.id}` });
       }
     }
